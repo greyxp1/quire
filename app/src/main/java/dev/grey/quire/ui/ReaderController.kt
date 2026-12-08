@@ -10,16 +10,24 @@ import dev.grey.quire.data.Book
 import dev.grey.quire.data.BookRepository
 import dev.grey.quire.data.ChapterRef
 import dev.grey.quire.data.ChapterStat
+import dev.grey.quire.data.ReadingSession
+import dev.grey.quire.data.SessionDao
+import dev.grey.quire.data.SpeedSample
 import dev.grey.quire.data.TocEntry
 import dev.grey.quire.epub.ParsedChapter
 import dev.grey.quire.epub.ReaderBlock
 import dev.grey.quire.epub.entryStream
 import dev.grey.quire.epub.parseChapter
+import dev.grey.quire.stats.ReadingTracker
+import dev.grey.quire.stats.readingSpeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.zip.ZipFile
 
@@ -28,6 +36,11 @@ data class Position(val chapter: Int, val block: Int, val offset: Int = 0)
 private const val CACHE_CHAPTERS = 7
 private const val WINDOW_CHAPTERS = 4
 private const val EDGE_ITEMS = 8
+
+// Returning within this long continues the previous session instead of starting another.
+private const val SESSION_MERGE_MS = 5 * 60_000L
+private const val SPEED_SAMPLES = 20
+private const val MIN_SESSION_MS = 5_000L
 
 // Without exact counts, XHTML averages roughly one word per six bytes.
 private const val WORDS_PER_BYTE = 1.0 / 6
@@ -40,6 +53,7 @@ private const val WORDS_PER_BYTE = 1.0 / 6
 class ReaderController(
     private val bookId: Long,
     private val repo: BookRepository,
+    private val sessions: SessionDao,
     private val scope: CoroutineScope,
     private val saveScope: CoroutineScope,
 ) {
@@ -80,8 +94,12 @@ class ReaderController(
             chapters = repo.dao.chapterRefs(bookId)
         }
         if (chapters.isEmpty()) return@launch
-        launch { repo.dao.chapterStats(bookId).collect { stats = it } }
+        // Stats load before the book shows so reading positions map to words from the start.
+        val statsFlow = repo.dao.chapterStats(bookId)
+        val firstStats = async { statsFlow.first() }
         val chapter = chapter(b.chapterIndex.coerceIn(chapters.indices))
+        stats = firstStats.await()
+        launch { statsFlow.collect { stats = it } }
         initial = Position(chapter.index, b.blockIndex.coerceIn(0, chapter.blocks.lastIndex), b.scrollOffset)
         window = listOf(chapter)
         book = b
@@ -164,6 +182,7 @@ class ReaderController(
 
     fun jumpTo(target: Position, from: Position?) = scope.launch {
         if (target.chapter !in chapters.indices) return@launch
+        jumping = true
         from?.let(history::add)
         val chapter = chapter(target.chapter)
         if (window.none { it.index == chapter.index }) window = listOf(chapter)
@@ -192,13 +211,25 @@ class ReaderController(
 
     fun chapterTitle(index: Int) = chapters.getOrNull(index)?.title ?: "Chapter ${index + 1}"
 
-    fun progress(position: Position): Float {
+    /** Exact or estimated words in the book, or null before chapter stats load. */
+    val totalWords get() = prefix.takeIf { it.size == chapters.size + 1 && it.last() > 0 }?.last()
+
+    /** Words up to and including the block at [position]. */
+    fun wordsAt(position: Position): Double? {
         val sums = prefix
-        if (sums.size != chapters.size + 1 || sums.last() <= 0) return 0f
-        val blocks = window.firstOrNull { it.index == position.chapter }?.blocks?.size ?: return (sums[position.chapter] / sums.last()).toFloat()
-        val within = (position.block + 1).toDouble() / blocks
-        return ((sums[position.chapter] + (sums[position.chapter + 1] - sums[position.chapter]) * within) / sums.last())
-            .toFloat().coerceIn(0f, 1f)
+        if (sums.size != chapters.size + 1 || sums.last() <= 0) return null
+        val c = position.chapter.coerceIn(chapters.indices)
+        val blocks = window.firstOrNull { it.index == c }?.blocks?.size ?: return sums[c]
+        return sums[c] + (sums[c + 1] - sums[c]) * (position.block + 1).coerceAtMost(blocks) / blocks
+    }
+
+    fun chapterWordsLeft(position: Position) = wordsAt(position)?.let { prefix[position.chapter + 1] - it }
+
+    fun bookWordsLeft(position: Position) = wordsAt(position)?.let { prefix.last() - it }
+
+    fun progress(position: Position): Float {
+        val words = wordsAt(position) ?: return 0f
+        return (words / prefix.last()).toFloat().coerceIn(0f, 1f)
     }
 
     /** Saves on [saveScope] so leaving the reader cannot cancel the write. */
@@ -206,5 +237,91 @@ class ReaderController(
         val progress = progress(position)
         val now = System.currentTimeMillis()
         saveScope.launch { repo.dao.savePosition(bookId, position.chapter, position.block, position.offset, progress, now) }
+    }
+
+    private val tracker = ReadingTracker()
+    private val writes = Mutex()
+    private var session: ReadingSession? = null
+    private val sessionIds = HashMap<Long, Long>()
+    private var jumping = false
+    private var bookSpeed by mutableStateOf(emptyList<SpeedSample>())
+    private var allSpeed by mutableStateOf(emptyList<SpeedSample>())
+    private var live by mutableStateOf(SpeedSample(0, 0))
+
+    /** Rolling words per minute including the session in progress. */
+    val wpm by derivedStateOf { readingSpeed(listOf(live) + bookSpeed, listOf(live) + allSpeed) }
+
+    private fun now() = System.currentTimeMillis()
+
+    private fun updateLive() {
+        live = SpeedSample(tracker.wordsRead, tracker.readingMs)
+    }
+
+    fun resumeReading(position: Position) {
+        val words = wordsAt(position) ?: return
+        val now = now()
+        val last = session
+        if (last == null || now - last.endedAt > SESSION_MERGE_MS) {
+            tracker.reset()
+            session = ReadingSession(
+                bookId = bookId, startedAt = now, endedAt = now, activeMs = 0, readingMs = 0, wordsRead = 0,
+                startChapter = position.chapter, endChapter = position.chapter,
+            )
+            updateLive()
+            loadSpeed()
+        }
+        tracker.resume(now, words)
+    }
+
+    fun pauseReading(position: Position) {
+        tracker.pause(now())
+        updateLive()
+        flush(position)
+    }
+
+    fun onActivity() = tracker.touch(now())
+
+    fun onPosition(position: Position) {
+        if (jumping) return onActivity()
+        tracker.move(now(), wordsAt(position) ?: return)
+        updateLive()
+    }
+
+    /** Called once a jump has scrolled to [target], so the jump never counts as reading. */
+    fun onJumped(target: Position) {
+        jumping = false
+        wordsAt(target)?.let { tracker.jump(now(), it) }
+        updateLive()
+    }
+
+    /** Writes the current session once it has lasted long enough to matter. */
+    fun flush(position: Position) {
+        val current = session ?: return
+        if (tracker.activeMs < MIN_SESSION_MS) return
+        val updated = current.copy(
+            endedAt = now(),
+            activeMs = tracker.activeMs,
+            readingMs = tracker.readingMs,
+            wordsRead = tracker.wordsRead,
+            endChapter = position.chapter,
+        )
+        session = updated
+        saveScope.launch {
+            writes.withLock {
+                // Sessions are keyed by start time here so their row id never crosses threads.
+                val id = sessionIds[updated.startedAt] ?: 0L
+                val inserted = sessions.upsert(updated.copy(id = id))
+                if (id == 0L) sessionIds[updated.startedAt] = inserted
+            }
+        }
+    }
+
+    /** Loads past sessions after pending writes, leaving out the new session that [live] covers. */
+    private fun loadSpeed() = scope.launch {
+        writes.withLock {
+            val exclude = session?.let { sessionIds[it.startedAt] } ?: 0L
+            bookSpeed = sessions.bookSpeed(bookId, exclude, SPEED_SAMPLES)
+            allSpeed = sessions.speed(exclude, SPEED_SAMPLES)
+        }
     }
 }

@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStoreFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
@@ -27,6 +28,12 @@ const val FONT_SERIF = "serif"
 const val FONT_SANS = "sans"
 const val FONT_MONO = "mono"
 
+enum class StatusItem(val label: String) {
+    Progress("Progress"),
+    ChapterTime("Chapter time"),
+    BookTime("Book time"),
+}
+
 data class ReaderSettings(
     val theme: ThemePreset = ThemePreset.Dark,
     val customBackground: String = "",
@@ -38,6 +45,7 @@ data class ReaderSettings(
     val margin: Float = 20f,
     val paragraphSpacing: Float = 12f,
     val statusBar: Boolean = true,
+    val statusItems: Set<StatusItem> = setOf(StatusItem.Progress, StatusItem.ChapterTime),
 ) {
     val background get() = parseHex(customBackground) ?: theme.background
     val text get() = parseHex(customText) ?: theme.text
@@ -64,6 +72,7 @@ class SettingsStore(private val context: Context) {
         val margin = floatPreferencesKey("margin")
         val paragraphSpacing = floatPreferencesKey("paragraph_spacing")
         val statusBar = booleanPreferencesKey("status_bar")
+        val statusItems = stringSetPreferencesKey("status_items")
     }
 
     val settings = store.data.map { p ->
@@ -78,6 +87,7 @@ class SettingsStore(private val context: Context) {
             margin = p[Keys.margin] ?: d.margin,
             paragraphSpacing = p[Keys.paragraphSpacing] ?: d.paragraphSpacing,
             statusBar = p[Keys.statusBar] ?: d.statusBar,
+            statusItems = p[Keys.statusItems]?.let { names -> StatusItem.entries.filter { it.name in names }.toSet() } ?: d.statusItems,
         )
     }
 
@@ -92,6 +102,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.margin] = s.margin
             p[Keys.paragraphSpacing] = s.paragraphSpacing
             p[Keys.statusBar] = s.statusBar
+            p[Keys.statusItems] = s.statusItems.map { it.name }.toSet()
         }
     }
 

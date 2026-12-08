@@ -33,6 +33,7 @@ import dev.grey.quire.data.FONT_SANS
 import dev.grey.quire.data.FONT_SERIF
 import dev.grey.quire.data.ReaderSettings
 import dev.grey.quire.data.SettingsStore
+import dev.grey.quire.data.StatusItem
 import dev.grey.quire.data.ThemePreset
 import dev.grey.quire.data.parseHex
 import kotlinx.coroutines.launch
@@ -92,6 +93,18 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Status bar", Modifier.weight(1f))
                 Switch(settings.statusBar, { update(settings.copy(statusBar = it)) })
+            }
+            if (settings.statusBar) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    StatusItem.entries.forEach { item ->
+                        val selected = item in settings.statusItems
+                        FilterChip(
+                            selected = selected,
+                            onClick = { update(settings.copy(statusItems = if (selected) settings.statusItems - item else settings.statusItems + item)) },
+                            label = { Text(item.label) },
+                        )
+                    }
+                }
             }
         }
     }

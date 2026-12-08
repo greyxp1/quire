@@ -20,6 +20,11 @@
     };
     sdk = "${android.androidsdk}/libexec/android-sdk";
   in {
+    # Regenerate app/src/main/assets/dictionary.db from this output after changing the builder.
+    packages.${system}.dictionary = pkgs.runCommand "dictionary.db" {nativeBuildInputs = [pkgs.python3];} ''
+      python3 ${./tools/build_dictionary.py} ${pkgs.wordnet}/dict $out
+    '';
+
     devShells.${system}.default = pkgs.mkShell {
       packages = [pkgs.jdk21 android.androidsdk];
       ANDROID_HOME = sdk;

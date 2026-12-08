@@ -17,8 +17,10 @@ room-compiler = { module = "androidx.room:room-compiler", version.ref = "room" }
 coil-compose = "io.coil-kt.coil3:coil-compose:3.7.0"
 junit = "junit:junit:4.13.2"
 kxml2 = "net.sf.kxml:kxml2:2.3.0"
+sqlite-jdbc = "org.xerial:sqlite-jdbc:3.54.1.0"
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
 ksp = { id = "com.google.devtools.ksp", version.ref = "ksp" }
+room = { id = "androidx.room", version.ref = "room" }

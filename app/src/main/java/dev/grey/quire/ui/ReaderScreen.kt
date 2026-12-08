@@ -6,8 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +65,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -73,7 +76,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -87,10 +89,13 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
 import dev.grey.quire.AppContainer
 import dev.grey.quire.data.ReaderSettings
+import dev.grey.quire.data.StatusItem
 import dev.grey.quire.data.TocEntry
 import dev.grey.quire.epub.EpubImage
 import dev.grey.quire.epub.LINK_TAG
 import dev.grey.quire.epub.ReaderBlock
+import dev.grey.quire.stats.formatMinutes
+import dev.grey.quire.stats.minutesLeft
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import java.util.zip.ZipFile
@@ -101,7 +106,7 @@ private const val SAVE_DELAY_MS = 600L
 @Composable
 fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val controller = remember(bookId) { ReaderController(bookId, container.books, scope, container.scope) }
+    val controller = remember(bookId) { ReaderController(bookId, container.books, container.database.sessions(), scope, container.scope) }
     DisposableEffect(controller) {
         controller.open()
         onDispose { controller.close() }
@@ -110,7 +115,9 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
     var overlay by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
+    var showStats by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<WordSelection?>(null) }
+    LaunchedEffect(Unit) { runCatching { container.dictionary.prepare() } }
 
     val view = LocalView.current
     DisposableEffect(overlay) {
@@ -134,6 +141,9 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
     }
     val current = position ?: controller.initial
     val percent = (controller.progress(current) * 100).toInt()
+    val wpm = controller.wpm
+    val chapterLeft = controller.chapterWordsLeft(current)?.let { formatMinutes(minutesLeft(it, wpm)) }
+    val bookLeft = controller.bookWordsLeft(current)?.let { formatMinutes(minutesLeft(it, wpm)) }
 
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.let { (it.firstOrNull()?.index ?: 0) to (it.lastOrNull()?.index ?: 0) } }
@@ -145,12 +155,23 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
             it?.let(controller::save)
         }
     }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { position?.let(controller::save) }
-    DisposableEffect(controller) { onDispose { position?.let(controller::save) } }
+    LaunchedEffect(listState) { snapshotFlow { position }.collect { it?.let(controller::onPosition) } }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { controller.resumeReading(position ?: controller.initial) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+        position?.let(controller::save)
+        controller.pauseReading(position ?: controller.initial)
+    }
+    DisposableEffect(controller) {
+        onDispose {
+            position?.let(controller::save)
+            controller.pauseReading(position ?: controller.initial)
+        }
+    }
     LaunchedEffect(controller.scrollRequest) {
         val target = controller.scrollRequest ?: return@LaunchedEffect
         controller.indexOf(target)?.let { listState.scrollToItem(it, target.offset) }
         controller.scrollRequest = null
+        controller.onJumped(target)
     }
 
     val context = LocalContext.current
@@ -178,7 +199,14 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
     val bars = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).asPaddingValues()
     val statusHeight = if (settings.statusBar) 28.dp else 0.dp
 
-    Box(Modifier.fillMaxSize().background(settings.background)) {
+    Box(
+        Modifier.fillMaxSize().background(settings.background).pointerInput(controller) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                controller.onActivity()
+            }
+        },
+    ) {
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { overlay = !overlay } },
@@ -218,7 +246,15 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
             ) {
                 val small = MaterialTheme.typography.labelSmall.copy(color = fg.faded)
                 Text(controller.chapterTitle(current.chapter), Modifier.weight(1f), style = small, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("$percent%", Modifier.padding(start = 12.dp), style = small)
+                for (item in StatusItem.entries) {
+                    if (item !in settings.statusItems) continue
+                    val text = when (item) {
+                        StatusItem.Progress -> "$percent%"
+                        StatusItem.ChapterTime -> chapterLeft?.let { "$it left in chapter" }
+                        StatusItem.BookTime -> bookLeft?.let { "$it left in book" }
+                    } ?: continue
+                    Text(text, Modifier.padding(start = 16.dp), style = small, maxLines = 1)
+                }
             }
         }
 
@@ -242,6 +278,10 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
                     }
                     if (controller.history.isNotEmpty()) TextButton(controller::goBack) { Text("Go back") }
                     IconButton({ showToc = true }) { Icon(Icons.AutoMirrored.Filled.List, "Contents") }
+                    IconButton({
+                        controller.flush(current)
+                        showStats = true
+                    }) { Icon(Icons.Default.Info, "Reading stats") }
                     IconButton({ showSettings = true }) { Icon(Icons.Default.Settings, "Reading settings") }
                 }
             }
@@ -303,15 +343,13 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
 
     if (showSettings) SettingsSheet(container.settings, settings, onDismiss = { showSettings = false })
 
-    selection?.let { picked ->
-        ModalBottomSheet(onDismissRequest = { selection = null }) {
-            Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(picked.word, style = MaterialTheme.typography.headlineSmall)
-                Text(picked.sentence, style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("No dictionary installed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+    if (showStats) {
+        StatsSheet(bookId, container.database.sessions(), BookOutlook(bookLeft, chapterLeft, wpm, controller.totalWords)) {
+            showStats = false
         }
     }
+
+    selection?.let { DefinitionSheet(it.word, container.dictionary) { selection = null } }
 }
 
 @Composable

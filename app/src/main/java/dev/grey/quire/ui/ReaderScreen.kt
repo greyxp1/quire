@@ -3,7 +3,9 @@ package dev.grey.quire.ui
 import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
+import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -50,6 +52,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -70,6 +73,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -77,6 +81,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -194,7 +199,14 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
             fontFamily = fontFamily,
             fontSize = settings.fontSize.sp,
             lineHeight = (settings.fontSize * settings.lineHeight).sp,
+            textAlign = if (settings.justify) TextAlign.Justify else TextAlign.Start,
         )
+    }
+    // Page text keeps the chosen font's weights like other readers do, even with the system Bold text setting on.
+    val pageFonts = remember(context) {
+        val config = Configuration(context.resources.configuration)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) config.fontWeightAdjustment = 0
+        createFontFamilyResolver(context.createConfigurationContext(config))
     }
     val bars = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).asPaddingValues()
     val statusHeight = if (settings.statusBar) 28.dp else 0.dp
@@ -207,32 +219,33 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
             }
         },
     ) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { overlay = !overlay } },
-            contentPadding = PaddingValues(
-                start = settings.margin.dp,
-                end = settings.margin.dp,
-                top = bars.calculateTopPadding() + 16.dp,
-                bottom = bars.calculateBottomPadding() + statusHeight + 24.dp,
-            ),
-        ) {
-            for (chapter in controller.window) {
-                items(
-                    count = chapter.blocks.size,
-                    key = { (chapter.index.toLong() shl 32) or it.toLong() },
-                    contentType = { chapter.blocks[it]::class },
-                ) { i ->
-                    Block(
-                        block = chapter.blocks[i],
-                        style = style,
-                        settings = settings,
-                        zip = zip,
-                        highlight = selection?.takeIf { it.chapter == chapter.index && it.block == i }?.range,
-                        onTap = { overlay = !overlay },
-                        onLink = onLink,
-                        onLongPress = { text, offset -> wordAt(text, offset, chapter.index, i)?.let { selection = it } },
-                    )
+        CompositionLocalProvider(LocalFontFamilyResolver provides pageFonts) {
+            LazyColumn(
+                state = listState,
+                // Padding outside the list clips scrolling text to a band clear of the hidden bars and camera cutout.
+                modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { overlay = !overlay } }.padding(
+                    top = bars.calculateTopPadding() + 32.dp,
+                    bottom = bars.calculateBottomPadding() + statusHeight + 32.dp,
+                ),
+                contentPadding = PaddingValues(horizontal = settings.margin.dp),
+            ) {
+                for (chapter in controller.window) {
+                    items(
+                        count = chapter.blocks.size,
+                        key = { (chapter.index.toLong() shl 32) or it.toLong() },
+                        contentType = { chapter.blocks[it]::class },
+                    ) { i ->
+                        Block(
+                            block = chapter.blocks[i],
+                            style = style,
+                            settings = settings,
+                            zip = zip,
+                            highlight = selection?.takeIf { it.chapter == chapter.index && it.block == i }?.range,
+                            onTap = { overlay = !overlay },
+                            onLink = onLink,
+                            onLongPress = { text, offset -> wordAt(text, offset, chapter.index, i)?.let { selection = it } },
+                        )
+                    }
                 }
             }
         }
@@ -295,12 +308,10 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous chapter")
                     }
                     Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("$percent%", style = MaterialTheme.typography.titleSmall)
-                        Text(
-                            "Chapter ${current.chapter + 1} of ${controller.chapterCount}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        Text("%.1f%%".format(controller.progress(current) * 100), style = MaterialTheme.typography.titleSmall)
+                        bookLeft?.let {
+                            Text("$it left", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
                     IconButton(
                         { controller.jumpTo(Position(current.chapter + 1, 0), current) },
@@ -365,14 +376,12 @@ private fun Block(
 ) {
     val spacing = settings.paragraphSpacing.dp
     when (block) {
-        is ReaderBlock.ChapterHeader -> Column(
-            Modifier.fillMaxWidth().padding(top = if (block.chapterIndex > 0) 64.dp else 8.dp, bottom = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
+        is ReaderBlock.ChapterHeader -> Column(Modifier.fillMaxWidth().padding(top = if (block.chapterIndex > 0) 72.dp else 16.dp, bottom = 40.dp)) {
             if (block.chapterIndex > 0) HorizontalDivider(Modifier.width(48.dp), color = style.color.faded)
             block.title?.let {
-                Spacer(Modifier.height(32.dp))
-                Text(it, style = style.copy(fontSize = style.fontSize * 1.3f, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center))
+                Spacer(Modifier.height(40.dp))
+                val size = style.fontSize * 1.45f
+                Text(it, style = style.copy(fontSize = size, lineHeight = size * 1.25f, textAlign = TextAlign.Start))
             }
         }
         is ReaderBlock.Heading -> {
@@ -384,7 +393,7 @@ private fun Block(
             }
             ReaderText(
                 block.text,
-                style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale, fontWeight = FontWeight.Bold),
+                style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale, fontWeight = FontWeight.Bold, textAlign = TextAlign.Start),
                 Modifier.padding(top = spacing * 2, bottom = spacing),
                 highlight, onTap, onLink, onLongPress,
             )

@@ -19,11 +19,12 @@ import java.io.File
 
 enum class ThemePreset(val label: String, val background: Color, val text: Color) {
     Dark("Dark", Color(0xFF1E1E1E), Color(0xFFDADADA)),
-    Amoled("AMOLED", Color.Black, Color(0xFFC8C8C8)),
+    Black("Black", Color.Black, Color.White),
     Sepia("Sepia", Color(0xFFF4ECD8), Color(0xFF5B4636)),
     Light("Light", Color.White, Color(0xFF1A1A1A)),
 }
 
+const val FONT_BOOK = "crimson_pro"
 const val FONT_SERIF = "serif"
 const val FONT_SANS = "sans"
 const val FONT_MONO = "mono"
@@ -35,16 +36,17 @@ enum class StatusItem(val label: String) {
 }
 
 data class ReaderSettings(
-    val theme: ThemePreset = ThemePreset.Dark,
+    val theme: ThemePreset = ThemePreset.Black,
     val customBackground: String = "",
     val customText: String = "",
-    /** [FONT_SERIF], [FONT_SANS], [FONT_MONO] or an imported font file name. */
-    val font: String = FONT_SERIF,
-    val fontSize: Float = 18f,
-    val lineHeight: Float = 1.5f,
-    val margin: Float = 20f,
-    val paragraphSpacing: Float = 12f,
-    val statusBar: Boolean = true,
+    /** [FONT_BOOK], [FONT_SERIF], [FONT_SANS], [FONT_MONO] or an imported font file name. */
+    val font: String = FONT_BOOK,
+    val fontSize: Float = 19f,
+    val lineHeight: Float = 1.45f,
+    val margin: Float = 44f,
+    val paragraphSpacing: Float = 22f,
+    val justify: Boolean = false,
+    val statusBar: Boolean = false,
     val statusItems: Set<StatusItem> = setOf(StatusItem.Progress, StatusItem.ChapterTime),
 ) {
     val background get() = parseHex(customBackground) ?: theme.background
@@ -71,6 +73,7 @@ class SettingsStore(private val context: Context) {
         val lineHeight = floatPreferencesKey("line_height")
         val margin = floatPreferencesKey("margin")
         val paragraphSpacing = floatPreferencesKey("paragraph_spacing")
+        val justify = booleanPreferencesKey("justify")
         val statusBar = booleanPreferencesKey("status_bar")
         val statusItems = stringSetPreferencesKey("status_items")
         val folders = stringSetPreferencesKey("watched_folders")
@@ -94,6 +97,7 @@ class SettingsStore(private val context: Context) {
             lineHeight = p[Keys.lineHeight] ?: d.lineHeight,
             margin = p[Keys.margin] ?: d.margin,
             paragraphSpacing = p[Keys.paragraphSpacing] ?: d.paragraphSpacing,
+            justify = p[Keys.justify] ?: d.justify,
             statusBar = p[Keys.statusBar] ?: d.statusBar,
             statusItems = p[Keys.statusItems]?.let { names -> StatusItem.entries.filter { it.name in names }.toSet() } ?: d.statusItems,
         )
@@ -109,6 +113,7 @@ class SettingsStore(private val context: Context) {
             p[Keys.lineHeight] = s.lineHeight
             p[Keys.margin] = s.margin
             p[Keys.paragraphSpacing] = s.paragraphSpacing
+            p[Keys.justify] = s.justify
             p[Keys.statusBar] = s.statusBar
             p[Keys.statusItems] = s.statusItems.map { it.name }.toSet()
         }
@@ -129,7 +134,7 @@ class SettingsStore(private val context: Context) {
     }
 
     private companion object {
-        val builtInFonts = setOf(FONT_SERIF, FONT_SANS, FONT_MONO)
+        val builtInFonts = setOf(FONT_BOOK, FONT_SERIF, FONT_SANS, FONT_MONO)
     }
 }
 

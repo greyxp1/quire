@@ -28,6 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import dev.grey.quire.data.FONT_BOOK
 import dev.grey.quire.data.FONT_MONO
 import dev.grey.quire.data.FONT_SANS
 import dev.grey.quire.data.FONT_SERIF
@@ -76,7 +77,7 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
 
             Label("Font")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (listOf(FONT_SERIF to "Serif", FONT_SANS to "Sans", FONT_MONO to "Mono") + fonts.map { it to it.substringBeforeLast('.') })
+                (listOf(FONT_BOOK to "Crimson Pro", FONT_SERIF to "Serif", FONT_SANS to "Sans", FONT_MONO to "Mono") + fonts.map { it to it.substringBeforeLast('.') })
                     .forEach { (font, label) ->
                         FilterChip(selected = settings.font == font, onClick = { update(settings.copy(font = font)) }, label = { Text(label) })
                     }
@@ -84,10 +85,17 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
             }
 
             Setting("Size", "${settings.fontSize.roundToInt()}", settings.fontSize, 12f..36f, 23) { update(settings.copy(fontSize = it)) }
-            Setting("Line height", "%.1f".format(settings.lineHeight), settings.lineHeight, 1f..2.4f, 13) { update(settings.copy(lineHeight = it)) }
-            Setting("Margins", "${settings.margin.roundToInt()}", settings.margin, 0f..64f, 15) { update(settings.copy(margin = it)) }
-            Setting("Paragraph spacing", "${settings.paragraphSpacing.roundToInt()}", settings.paragraphSpacing, 0f..32f, 15) {
+            Setting("Line height", "%.2f".format(settings.lineHeight), settings.lineHeight, 1f..2.4f, 27) { update(settings.copy(lineHeight = it)) }
+            Setting("Margins", "${settings.margin.roundToInt()}", settings.margin, 12f..64f, 12) { update(settings.copy(margin = it)) }
+            Setting("Paragraph spacing", "${settings.paragraphSpacing.roundToInt()}", settings.paragraphSpacing, 4f..36f, 15) {
                 update(settings.copy(paragraphSpacing = it))
+            }
+
+            Label("Alignment")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(false to "Left", true to "Justified").forEach { (justify, label) ->
+                    FilterChip(selected = settings.justify == justify, onClick = { update(settings.copy(justify = justify)) }, label = { Text(label) })
+                }
             }
 
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

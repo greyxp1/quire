@@ -11,8 +11,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.core.view.WindowCompat
+import dev.grey.quire.R
+import dev.grey.quire.data.FONT_BOOK
 import dev.grey.quire.data.FONT_MONO
 import dev.grey.quire.data.FONT_SANS
 import dev.grey.quire.data.FONT_SERIF
@@ -26,6 +31,8 @@ fun QuireTheme(settings: ReaderSettings, content: @Composable () -> Unit) {
     val fg = settings.text
     val light = bg.luminance() > 0.5f
     val muted = lerp(bg, fg, 0.12f)
+    // Toolbars and sheets sit just above the page, like #171717 over black.
+    val raised = lerp(bg, fg, 0.09f)
     val scheme = remember(bg, fg) {
         val base = if (light) lightColorScheme() else darkColorScheme()
         base.copy(
@@ -39,12 +46,12 @@ fun QuireTheme(settings: ReaderSettings, content: @Composable () -> Unit) {
             onBackground = fg,
             surface = bg,
             onSurface = fg,
-            onSurfaceVariant = fg.copy(alpha = 0.7f),
+            onSurfaceVariant = lerp(bg, fg, 0.88f),
             surfaceContainerLowest = bg,
-            surfaceContainerLow = lerp(bg, fg, 0.04f),
-            surfaceContainer = lerp(bg, fg, 0.06f),
-            surfaceContainerHigh = lerp(bg, fg, 0.08f),
-            surfaceContainerHighest = lerp(bg, fg, 0.1f),
+            surfaceContainerLow = raised,
+            surfaceContainer = raised,
+            surfaceContainerHigh = lerp(bg, fg, 0.12f),
+            surfaceContainerHighest = lerp(bg, fg, 0.15f),
             outline = fg.copy(alpha = 0.4f),
             outlineVariant = fg.copy(alpha = 0.15f),
         )
@@ -64,6 +71,7 @@ fun QuireTheme(settings: ReaderSettings, content: @Composable () -> Unit) {
 fun rememberFontFamily(store: SettingsStore, font: String): FontFamily {
     return remember(font) {
         when (font) {
+            FONT_BOOK -> BookFont
             FONT_SERIF -> FontFamily.Serif
             FONT_SANS -> FontFamily.SansSerif
             FONT_MONO -> FontFamily.Monospace
@@ -71,5 +79,12 @@ fun rememberFontFamily(store: SettingsStore, font: String): FontFamily {
         }
     }
 }
+
+private val BookFont = FontFamily(
+    Font(R.font.crimson_pro_regular),
+    Font(R.font.crimson_pro_italic, style = FontStyle.Italic),
+    Font(R.font.crimson_pro_bold, FontWeight.Bold),
+    Font(R.font.crimson_pro_bold_italic, FontWeight.Bold, FontStyle.Italic),
+)
 
 val Color.faded get() = copy(alpha = alpha * 0.6f)

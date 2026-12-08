@@ -1,0 +1,30 @@
+{
+  description = "A fast, minimal Android EPUB reader";
+
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+
+  outputs = {nixpkgs, ...}: let
+    system = "x86_64-linux";
+    pkgs = import nixpkgs {
+      inherit system;
+      config = {
+        allowUnfree = true;
+        android_sdk.accept_license = true;
+      };
+    };
+    buildTools = "36.0.0";
+    android = pkgs.androidenv.composeAndroidPackages {
+      platformVersions = ["37.2"];
+      buildToolsVersions = [buildTools];
+      includeCmake = false;
+    };
+    sdk = "${android.androidsdk}/libexec/android-sdk";
+  in {
+    devShells.${system}.default = pkgs.mkShell {
+      packages = [pkgs.jdk21 android.androidsdk];
+      ANDROID_HOME = sdk;
+      JAVA_HOME = pkgs.jdk21.home;
+      GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/${buildTools}/aapt2";
+    };
+  };
+}

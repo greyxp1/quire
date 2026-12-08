@@ -1,0 +1,418 @@
+package dev.grey.quire.ui
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.systemBarsIgnoringVisibility
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import coil3.compose.AsyncImage
+import dev.grey.quire.AppContainer
+import dev.grey.quire.data.ReaderSettings
+import dev.grey.quire.data.TocEntry
+import dev.grey.quire.epub.EpubImage
+import dev.grey.quire.epub.LINK_TAG
+import dev.grey.quire.epub.ReaderBlock
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import java.util.zip.ZipFile
+
+private const val SAVE_DELAY_MS = 600L
+
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings, onClose: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    val controller = remember(bookId) { ReaderController(bookId, container.books, scope, container.scope) }
+    DisposableEffect(controller) {
+        controller.open()
+        onDispose { controller.close() }
+    }
+
+    var overlay by remember { mutableStateOf(false) }
+    var showToc by remember { mutableStateOf(false) }
+    var showSettings by remember { mutableStateOf(false) }
+    var selection by remember { mutableStateOf<WordSelection?>(null) }
+
+    val view = LocalView.current
+    DisposableEffect(overlay) {
+        val window = (view.context as? Activity)?.window
+        val insets = window?.let { WindowCompat.getInsetsController(it, view) }
+        insets?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (overlay) insets?.show(WindowInsetsCompat.Type.systemBars()) else insets?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose { if (!overlay) insets?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    val book = controller.book
+    val zip = controller.zip
+    if (book == null || zip == null) {
+        Box(Modifier.fillMaxSize().background(settings.background))
+        return
+    }
+
+    val listState = rememberLazyListState(controller.initial.block, controller.initial.offset)
+    val position by remember {
+        derivedStateOf { controller.locate(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) }
+    }
+    val current = position ?: controller.initial
+    val percent = (controller.progress(current) * 100).toInt()
+
+    LaunchedEffect(listState) {
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.let { (it.firstOrNull()?.index ?: 0) to (it.lastOrNull()?.index ?: 0) } }
+            .collect { (first, last) -> controller.onVisibleRange(first, last) }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { position }.collectLatest {
+            delay(SAVE_DELAY_MS)
+            it?.let(controller::save)
+        }
+    }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { position?.let(controller::save) }
+    DisposableEffect(controller) { onDispose { position?.let(controller::save) } }
+    LaunchedEffect(controller.scrollRequest) {
+        val target = controller.scrollRequest ?: return@LaunchedEffect
+        controller.indexOf(target)?.let { listState.scrollToItem(it, target.offset) }
+        controller.scrollRequest = null
+    }
+
+    val context = LocalContext.current
+    val onLink: (String) -> Unit = { target ->
+        if (target.contains("://") || target.startsWith("mailto:")) {
+            try {
+                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target)))
+            } catch (_: ActivityNotFoundException) {
+            }
+        } else {
+            controller.followLink(target, current)
+        }
+    }
+
+    val fg = settings.text
+    val fontFamily = rememberFontFamily(container.settings, settings.font)
+    val style = remember(settings, fontFamily) {
+        TextStyle(
+            color = fg,
+            fontFamily = fontFamily,
+            fontSize = settings.fontSize.sp,
+            lineHeight = (settings.fontSize * settings.lineHeight).sp,
+        )
+    }
+    val bars = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).asPaddingValues()
+    val statusHeight = if (settings.statusBar) 28.dp else 0.dp
+
+    Box(Modifier.fillMaxSize().background(settings.background)) {
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { overlay = !overlay } },
+            contentPadding = PaddingValues(
+                start = settings.margin.dp,
+                end = settings.margin.dp,
+                top = bars.calculateTopPadding() + 16.dp,
+                bottom = bars.calculateBottomPadding() + statusHeight + 24.dp,
+            ),
+        ) {
+            for (chapter in controller.window) {
+                items(
+                    count = chapter.blocks.size,
+                    key = { (chapter.index.toLong() shl 32) or it.toLong() },
+                    contentType = { chapter.blocks[it]::class },
+                ) { i ->
+                    Block(
+                        block = chapter.blocks[i],
+                        style = style,
+                        settings = settings,
+                        zip = zip,
+                        highlight = selection?.takeIf { it.chapter == chapter.index && it.block == i }?.range,
+                        onTap = { overlay = !overlay },
+                        onLink = onLink,
+                        onLongPress = { text, offset -> wordAt(text, offset, chapter.index, i)?.let { selection = it } },
+                    )
+                }
+            }
+        }
+
+        if (settings.statusBar && !overlay) {
+            Row(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(settings.background)
+                    .padding(bottom = bars.calculateBottomPadding())
+                    .padding(horizontal = settings.margin.dp).height(statusHeight),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val small = MaterialTheme.typography.labelSmall.copy(color = fg.faded)
+                Text(controller.chapterTitle(current.chapter), Modifier.weight(1f), style = small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("$percent%", Modifier.padding(start = 12.dp), style = small)
+            }
+        }
+
+        if (overlay) {
+            Surface(Modifier.align(Alignment.TopCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Row(
+                    Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .height(56.dp).padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Library") }
+                    Column(Modifier.weight(1f)) {
+                        Text(book.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            controller.chapterTitle(current.chapter),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (controller.history.isNotEmpty()) TextButton(controller::goBack) { Text("Go back") }
+                    IconButton({ showToc = true }) { Icon(Icons.AutoMirrored.Filled.List, "Contents") }
+                    IconButton({ showSettings = true }) { Icon(Icons.Default.Settings, "Reading settings") }
+                }
+            }
+            Surface(Modifier.align(Alignment.BottomCenter).fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) {
+                Row(
+                    Modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    IconButton({ controller.jumpTo(Position(current.chapter - 1, 0), current) }, enabled = current.chapter > 0) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous chapter")
+                    }
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("$percent%", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Chapter ${current.chapter + 1} of ${controller.chapterCount}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(
+                        { controller.jumpTo(Position(current.chapter + 1, 0), current) },
+                        enabled = current.chapter < controller.chapterCount - 1,
+                    ) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Next chapter")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showToc) {
+        ModalBottomSheet(onDismissRequest = { showToc = false }) {
+            val entries by produceState<List<TocEntry>?>(null) {
+                value = controller.toc().ifEmpty {
+                    List(controller.chapterCount) { TocEntry(bookId, it, controller.chapterTitle(it), 0, it, null) }
+                }
+            }
+            entries?.let { list ->
+                val active = list.indexOfLast { it.chapterIndex <= current.chapter }.coerceAtLeast(0)
+                LazyColumn(state = rememberLazyListState((active - 3).coerceAtLeast(0))) {
+                    itemsIndexed(list, key = { _, e -> e.position }) { i, entry ->
+                        Text(
+                            entry.title,
+                            Modifier.fillMaxWidth()
+                                .clickable {
+                                    controller.jumpToEntry(entry, current)
+                                    showToc = false
+                                }
+                                .padding(start = 24.dp + 16.dp * entry.depth, end = 24.dp, top = 12.dp, bottom = 12.dp),
+                            fontWeight = if (i == active) FontWeight.Bold else null,
+                            color = if (i == active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSettings) SettingsSheet(container.settings, settings, onDismiss = { showSettings = false })
+
+    selection?.let { picked ->
+        ModalBottomSheet(onDismissRequest = { selection = null }) {
+            Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 32.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(picked.word, style = MaterialTheme.typography.headlineSmall)
+                Text(picked.sentence, style = MaterialTheme.typography.bodyLarge, fontStyle = FontStyle.Italic, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("No dictionary installed", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Block(
+    block: ReaderBlock,
+    style: TextStyle,
+    settings: ReaderSettings,
+    zip: ZipFile,
+    highlight: TextRange?,
+    onTap: () -> Unit,
+    onLink: (String) -> Unit,
+    onLongPress: (String, Int) -> Unit,
+) {
+    val spacing = settings.paragraphSpacing.dp
+    when (block) {
+        is ReaderBlock.ChapterHeader -> Column(
+            Modifier.fillMaxWidth().padding(top = if (block.chapterIndex > 0) 64.dp else 8.dp, bottom = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            if (block.chapterIndex > 0) HorizontalDivider(Modifier.width(48.dp), color = style.color.faded)
+            block.title?.let {
+                Spacer(Modifier.height(32.dp))
+                Text(it, style = style.copy(fontSize = style.fontSize * 1.3f, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center))
+            }
+        }
+        is ReaderBlock.Heading -> {
+            val scale = when (block.level) {
+                1 -> 1.5f
+                2 -> 1.3f
+                3 -> 1.15f
+                else -> 1f
+            }
+            ReaderText(
+                block.text,
+                style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale, fontWeight = FontWeight.Bold),
+                Modifier.padding(top = spacing * 2, bottom = spacing),
+                highlight, onTap, onLink, onLongPress,
+            )
+        }
+        is ReaderBlock.Paragraph -> ReaderText(block.text, style, Modifier.padding(bottom = spacing), highlight, onTap, onLink, onLongPress)
+        is ReaderBlock.BlockQuote -> {
+            val bar = style.color.copy(alpha = 0.3f)
+            ReaderText(
+                block.text,
+                style,
+                Modifier.padding(bottom = spacing)
+                    .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
+                    .padding(start = 16.dp),
+                highlight, onTap, onLink, onLongPress,
+            )
+        }
+        ReaderBlock.Divider -> Box(Modifier.fillMaxWidth().padding(vertical = spacing * 2), contentAlignment = Alignment.Center) {
+            HorizontalDivider(Modifier.width(96.dp), color = style.color.faded)
+        }
+        is ReaderBlock.Image -> AsyncImage(
+            model = EpubImage(zip, block.path),
+            contentDescription = block.alt,
+            modifier = Modifier.fillMaxWidth().padding(vertical = spacing).heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.9f),
+            contentScale = ContentScale.Fit,
+        )
+    }
+}
+
+@Composable
+private fun ReaderText(
+    text: AnnotatedString,
+    style: TextStyle,
+    modifier: Modifier,
+    highlight: TextRange?,
+    onTap: () -> Unit,
+    onLink: (String) -> Unit,
+    onLongPress: (String, Int) -> Unit,
+) {
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val tap by rememberUpdatedState(onTap)
+    val link by rememberUpdatedState(onLink)
+    val longPress by rememberUpdatedState(onLongPress)
+    val shown = if (highlight == null) text else remember(text, highlight, style.color) {
+        AnnotatedString.Builder(text).apply {
+            addStyle(SpanStyle(background = style.color.copy(alpha = 0.2f)), highlight.start, highlight.end)
+        }.toAnnotatedString()
+    }
+    Text(
+        shown,
+        modifier.fillMaxWidth().pointerInput(text) {
+            // Returns the character under the finger, ignoring blank space past a line's end.
+            fun offsetAt(x: Float, y: Float): Int? {
+                val l = layout ?: return null
+                val line = l.getLineForVerticalPosition(y)
+                if (x < l.getLineLeft(line) || x > l.getLineRight(line)) return null
+                return l.getOffsetForPosition(androidx.compose.ui.geometry.Offset(x, y))
+            }
+            detectTapGestures(
+                onTap = { p ->
+                    val target = offsetAt(p.x, p.y)?.let { text.getStringAnnotations(LINK_TAG, it, it).firstOrNull() }
+                    if (target != null) link(target.item) else tap()
+                },
+                onLongPress = { p -> offsetAt(p.x, p.y)?.let { longPress(text.text, it) } },
+            )
+        },
+        style = style,
+        onTextLayout = { layout = it },
+    )
+}

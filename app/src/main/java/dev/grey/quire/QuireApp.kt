@@ -8,6 +8,7 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import dev.grey.quire.data.BookRepository
 import dev.grey.quire.data.MIGRATION_1_2
+import dev.grey.quire.data.MIGRATION_2_3
 import dev.grey.quire.data.QuireDatabase
 import dev.grey.quire.data.SettingsStore
 import dev.grey.quire.dictionary.DictionaryRepository
@@ -17,9 +18,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 
 class AppContainer(context: Context) {
-    val database = Room.databaseBuilder(context, QuireDatabase::class.java, "quire.db").addMigrations(MIGRATION_1_2).build()
-    val books = BookRepository(context, database.books())
+    val database = Room.databaseBuilder(context, QuireDatabase::class.java, "quire.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
     val settings = SettingsStore(context)
+    val books = BookRepository(context, database.books(), settings)
     val dictionary = DictionaryRepository(context)
 
     /** Outlives screens so position saves on exit still complete. */

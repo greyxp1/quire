@@ -73,6 +73,14 @@ class SettingsStore(private val context: Context) {
         val paragraphSpacing = floatPreferencesKey("paragraph_spacing")
         val statusBar = booleanPreferencesKey("status_bar")
         val statusItems = stringSetPreferencesKey("status_items")
+        val folders = stringSetPreferencesKey("watched_folders")
+    }
+
+    /** Tree URIs of watched book folders. */
+    val folders = store.data.map { it[Keys.folders].orEmpty() }
+
+    suspend fun setFolders(update: (Set<String>) -> Set<String>) {
+        store.edit { it[Keys.folders] = update(it[Keys.folders].orEmpty()) }
     }
 
     val settings = store.data.map { p ->

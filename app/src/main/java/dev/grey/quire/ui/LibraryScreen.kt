@@ -21,25 +21,31 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.materialIcon
+import androidx.compose.material.icons.materialPath
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -49,24 +55,33 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import dev.grey.quire.data.Book
 import dev.grey.quire.data.BookRepository
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
     val books by repo.books.collectAsStateWithLifecycle(emptyList())
+    val syncing by repo.syncing.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var importing by remember { mutableIntStateOf(0) }
+    var refreshing by remember { mutableStateOf(false) }
+    var showFolders by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<Book?>(null) }
     var renaming by remember { mutableStateOf<Book?>(null) }
     var deleting by remember { mutableStateOf<Book?>(null) }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+    LifecycleResumeEffect(Unit) {
+        scope.launch { repo.sync() }
+        onPauseOrDispose {}
+    }
+
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { uri ->
             scope.launch {
                 importing++
@@ -75,25 +90,37 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
             }
         }
     }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            scope.launch { runCatching { repo.addFolder(uri) }.onFailure { snackbar.showSnackbar("Could not watch folder: ${it.message}") } }
+        }
+    }
+    val importFile = { filePicker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }
+    val chooseFolder = { folderPicker.launch(null) }
 
     Scaffold(
-        snackbarHost = { SnackbarHost(snackbar) },
-        floatingActionButton = {
-            FloatingActionButton(onClick = { picker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }) {
-                Icon(Icons.Default.Add, contentDescription = "Add books")
-            }
+        topBar = {
+            TopAppBar(
+                title = { Text("Library") },
+                actions = {
+                    IconButton(onClick = { showFolders = true }) { Icon(FolderIcon, contentDescription = "Folders") }
+                },
+            )
         },
+        snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            if (importing > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
-            if (books.isEmpty() && importing == 0) {
-                Text(
-                    "Tap + to add EPUBs",
-                    Modifier.align(Alignment.Center),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            LazyColumn(contentPadding = PaddingValues(vertical = 12.dp)) {
+        PullToRefreshBox(
+            isRefreshing = refreshing,
+            onRefresh = {
+                scope.launch {
+                    refreshing = true
+                    repo.sync()
+                    refreshing = false
+                }
+            },
+            modifier = Modifier.fillMaxSize().padding(padding),
+        ) {
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp)) {
                 items(books, key = { it.id }) { book ->
                     Box {
                         BookRow(
@@ -106,6 +133,32 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                             DropdownMenuItem(text = { Text("Delete") }, onClick = { deleting = book; menuFor = null })
                         }
                     }
+                }
+            }
+            if (syncing || importing > 0) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            if (books.isEmpty() && !syncing && importing == 0) {
+                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Button(onClick = chooseFolder) { Text("Choose books folder") }
+                    TextButton(onClick = importFile) { Text("Import file") }
+                }
+            }
+        }
+    }
+
+    if (showFolders) {
+        val folders by repo.folders.collectAsStateWithLifecycle(emptySet())
+        ModalBottomSheet(onDismissRequest = { showFolders = false }) {
+            Column(Modifier.padding(start = 24.dp, end = 12.dp, bottom = 24.dp)) {
+                folders.sorted().forEach { folder ->
+                    val name by produceState("", folder) { value = repo.folderName(folder) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        TextButton(onClick = { scope.launch { repo.removeFolder(folder) } }) { Text("Remove") }
+                    }
+                }
+                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { showFolders = false; chooseFolder() }) { Text("Add folder") }
+                    TextButton(onClick = { showFolders = false; importFile() }) { Text("Import file") }
                 }
             }
         }
@@ -170,5 +223,22 @@ private fun BookRow(book: Book, repo: BookRepository, modifier: Modifier) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+private val FolderIcon = materialIcon(name = "Filled.Folder") {
+    materialPath {
+        moveTo(10f, 4f)
+        horizontalLineTo(4f)
+        curveToRelative(-1.1f, 0f, -1.99f, 0.9f, -1.99f, 2f)
+        lineTo(2f, 18f)
+        curveToRelative(0f, 1.1f, 0.9f, 2f, 2f, 2f)
+        horizontalLineToRelative(16f)
+        curveToRelative(1.1f, 0f, 2f, -0.9f, 2f, -2f)
+        verticalLineTo(8f)
+        curveToRelative(0f, -1.1f, -0.9f, -2f, -2f, -2f)
+        horizontalLineToRelative(-8f)
+        lineToRelative(-2f, -2f)
+        close()
     }
 }

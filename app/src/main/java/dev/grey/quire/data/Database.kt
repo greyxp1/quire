@@ -1,5 +1,6 @@
 package dev.grey.quire.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -10,12 +11,14 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.RoomDatabase
 import androidx.room.Transaction
+import androidx.room.Update
 import androidx.room.Upsert
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "books")
+/** [sourceUri] is the watched-folder document this book was imported from, or null for single imports. */
+@Entity(tableName = "books", indices = [Index("sourceUri")])
 data class Book(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -30,6 +33,9 @@ data class Book(
     val progress: Float = 0f,
     val addedAt: Long,
     val lastReadAt: Long? = null,
+    val sourceUri: String? = null,
+    @ColumnInfo(defaultValue = "0") val sourceModifiedAt: Long = 0,
+    @ColumnInfo(defaultValue = "0") val sourceSize: Long = 0,
 )
 
 /** One spine item. [byteSize] is the uncompressed entry size and estimates length until [wordCount] is indexed. */
@@ -79,6 +85,12 @@ interface BookDao {
     @Query("SELECT chapterIndex, href FROM chapters WHERE bookId = :bookId AND wordCount IS NULL ORDER BY chapterIndex")
     suspend fun unindexedChapters(bookId: Long): List<PendingChapter>
 
+    @Query("SELECT * FROM books WHERE sourceUri IS NOT NULL")
+    suspend fun sourcedBooks(): List<Book>
+
+    @Query("SELECT COALESCE(SUM(byteSize), 0) FROM chapters WHERE bookId = :bookId")
+    suspend fun bookBytes(bookId: Long): Long
+
     @Query("SELECT id FROM books WHERE totalWords IS NULL")
     suspend fun unindexedBooks(): List<Long>
 
@@ -99,12 +111,28 @@ interface BookDao {
         return id
     }
 
-    @Query("UPDATE chapters SET wordCount = :words WHERE bookId = :bookId AND chapterIndex = :chapterIndex")
-    suspend fun setWordCount(bookId: Long, chapterIndex: Int, words: Int)
+    @Update
+    suspend fun update(book: Book)
+
+    /** Swaps in re-imported content while keeping the book's id, reading state and sessions, and returns the old row. */
+    @Transaction
+    suspend fun replaceBook(bookId: Long, fresh: Book, chapters: List<Chapter>, toc: List<TocEntry>): Book? {
+        val old = book(bookId) ?: return null
+        update(old.updatedFrom(fresh, bookBytes(bookId), chapters.sumOf { it.byteSize }))
+        deleteToc(bookId)
+        deleteChapters(bookId)
+        insertChapters(chapters.map { it.copy(bookId = bookId) })
+        insertToc(toc.map { it.copy(bookId = bookId) })
+        return old
+    }
+
+    // Matching the href keeps counts from a replaced copy off the updated book's chapters.
+    @Query("UPDATE chapters SET wordCount = :words WHERE bookId = :bookId AND chapterIndex = :chapterIndex AND href = :href")
+    suspend fun setWordCount(bookId: Long, chapterIndex: Int, href: String, words: Int)
 
     @Transaction
-    suspend fun setWordCounts(bookId: Long, counts: List<Pair<Int, Int>>) {
-        counts.forEach { (index, words) -> setWordCount(bookId, index, words) }
+    suspend fun setWordCounts(bookId: Long, counts: List<Pair<PendingChapter, Int>>) {
+        counts.forEach { (chapter, words) -> setWordCount(bookId, chapter.chapterIndex, chapter.href, words) }
     }
 
     @Query("UPDATE books SET totalWords = (SELECT SUM(wordCount) FROM chapters WHERE bookId = :bookId) WHERE id = :bookId")
@@ -191,7 +219,7 @@ interface SessionDao {
     fun totals(): Flow<ReadingTotals>
 }
 
-@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 2)
+@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 3)
 abstract class QuireDatabase : RoomDatabase() {
     abstract fun books(): BookDao
 
@@ -207,5 +235,14 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
                 "`endChapter` INTEGER NOT NULL, FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
         )
         db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_sessions_bookId` ON `reading_sessions` (`bookId`)")
+    }
+}
+
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceUri` TEXT")
+        db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceModifiedAt` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceSize` INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_sourceUri` ON `books` (`sourceUri`)")
     }
 }

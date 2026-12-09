@@ -32,7 +32,7 @@ import kotlin.math.roundToInt
 fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () -> Unit) {
     val update = store::update
 
-    Sheet(onDismiss) {
+    Sheet(onDismiss, expanded = false) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),

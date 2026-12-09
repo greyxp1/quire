@@ -38,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -47,6 +48,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -75,6 +77,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
     val books by repo.books.collectAsStateWithLifecycle(emptyList())
     val syncing by repo.syncing.collectAsStateWithLifecycle()
     val downloading by repo.downloading.collectAsStateWithLifecycle()
+    val server by repo.server.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var refreshing by remember { mutableStateOf(false) }
@@ -82,15 +85,18 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
     var menuFor by remember { mutableStateOf<Book?>(null) }
     var renaming by remember { mutableStateOf<Book?>(null) }
     var deleting by remember { mutableStateOf<Book?>(null) }
+    // Only the last undownloaded book tapped opens once downloaded.
+    var lastTapped by remember { mutableStateOf<Long?>(null) }
 
     LifecycleResumeEffect(Unit) {
         scope.launch { repo.sync() }
         onPauseOrDispose {}
     }
+    LaunchedEffect(repo) { repo.messages.collect { snackbar.showSnackbar(it) } }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
-            scope.launch { runCatching { repo.addFolder(uri) }.onFailure { snackbar.showSnackbar("Could not watch folder: ${it.message}") } }
+            scope.launch { runCatching { repo.addFolder(uri) }.onFailure { snackbar.showSnackbar("Could not watch this folder") } }
         }
     }
     val chooseFolder = { folderPicker.launch(null) }
@@ -111,8 +117,9 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
             onRefresh = {
                 scope.launch {
                     refreshing = true
-                    repo.sync()
+                    val error = repo.refresh()
                     refreshing = false
+                    error?.let { snackbar.showSnackbar(it) }
                 }
             },
             modifier = Modifier.fillMaxSize().padding(padding),
@@ -129,10 +136,11 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                         val open = {
                             if (!book.isRemote) {
                                 onOpen(book.id)
-                            } else if (book.id !in downloading) {
-                                scope.launch {
+                            } else {
+                                lastTapped = book.id
+                                if (book.id !in downloading) scope.launch {
                                     repo.download(book)
-                                        .onSuccess { onOpen(book.id) }
+                                        .onSuccess { if (lastTapped == book.id) onOpen(book.id) }
                                         .onFailure { snackbar.showSnackbar("Could not download ${book.title}") }
                                 }
                             }
@@ -167,7 +175,10 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
             }
             if (syncing) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             if (books.isEmpty() && !syncing) {
-                Button(onClick = chooseFolder, Modifier.align(Alignment.Center)) { Text("Choose books folder") }
+                Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+                    Button(onClick = chooseFolder) { Text("Choose books folder") }
+                    if (server == null) OutlinedButton(onClick = { showFolders = true }) { Text("Sign in to server") }
+                }
             }
         }
     }
@@ -191,7 +202,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                     }
                 }
                 HorizontalDivider(Modifier.padding(top = 16.dp, end = 12.dp, bottom = 8.dp))
-                ServerSection(repo)
+                ServerSection(repo, onSignedIn = { showFolders = false })
             }
         }
     }

@@ -12,6 +12,7 @@ import java.security.MessageDigest
 /** [reason] is the server's own explanation, when it gave one. */
 class ServerException(val code: Int, val reason: String?) : IOException(reason ?: "Server answered $code")
 
+/** [stateUpdatedAt] changes whenever this account's reading state for the book does on the server. */
 data class ServerBook(
     val id: String,
     val filename: String,
@@ -20,6 +21,7 @@ data class ServerBook(
     val epubHash: String,
     val coverHash: String?,
     val updatedAt: Long,
+    val stateUpdatedAt: Long?,
 )
 
 /** One reader of a server book. [progress] is the fraction of the book read. */
@@ -27,12 +29,17 @@ data class ServerReader(val name: String, val chapterIndex: Int?, val progress: 
 
 data class ServerUser(val id: Long, val name: String, val isAdmin: Boolean)
 
+/** A book's reading state on the server, stamped like [ServerBook.stateUpdatedAt]. */
+data class ServerState(val sidecar: Sidecar?, val updatedAt: Long?)
+
 /** Blocking client for quire-server, so calls belong on [kotlinx.coroutines.Dispatchers.IO]. */
 class ServerClient(url: String, private val token: String? = null) {
     private val base = url.trim().trimEnd('/')
 
     fun login(name: String, password: String): ServerAccount =
         session(post("auth/login", JSONObject().put("name", name).put("password", password)))
+
+    fun me() = user(JSONObject(text("me")))
 
     /** Ends this device's session. */
     fun logout() {
@@ -53,6 +60,7 @@ class ServerClient(url: String, private val token: String? = null) {
             epubHash = it.getString("epubHash"),
             coverHash = it.stringOrNull("coverHash"),
             updatedAt = it.getLong("updatedAt"),
+            stateUpdatedAt = it.longOrNull("stateUpdatedAt"),
         )
     }
 
@@ -65,10 +73,12 @@ class ServerClient(url: String, private val token: String? = null) {
         digest.digest().joinToString("") { "%02x".format(it) }
     }
 
-    fun state(id: String): Sidecar? = parseSidecar(text("books/$id/state"))
+    fun state(id: String) = serverState(text("books/$id/state"))
 
     /** Sends this device's state and returns the server's merge of every device's. */
-    fun putState(id: String, json: String): Sidecar? = parseSidecar(request("books/$id/state", "PUT", json, ::read))
+    fun putState(id: String, json: String) = serverState(request("books/$id/state", "PUT", json, ::read))
+
+    private fun serverState(json: String) = ServerState(parseSidecar(json), JSONObject(json).longOrNull("updatedAt"))
 
     fun readers(id: String): List<ServerReader> = JSONObject(text("books/$id/stats")).getJSONArray("users").objects().map {
         ServerReader(
@@ -81,9 +91,7 @@ class ServerClient(url: String, private val token: String? = null) {
     }
 
     /** Everyone with an account, which only admins may see. */
-    fun users(): List<ServerUser> = JSONObject(text("admin/users")).getJSONArray("users").objects().map {
-        ServerUser(it.getLong("id"), it.getString("name"), it.getBoolean("isAdmin"))
-    }
+    fun users() = JSONObject(text("admin/users")).getJSONArray("users").objects().map(::user)
 
     fun createUser(name: String, password: String) {
         post("admin/users", JSONObject().put("name", name).put("password", password))
@@ -97,6 +105,8 @@ class ServerClient(url: String, private val token: String? = null) {
     fun deleteUser(id: Long) {
         request("admin/users/$id", "DELETE") {}
     }
+
+    private fun user(it: JSONObject) = ServerUser(it.getLong("id"), it.getString("name"), it.getBoolean("isAdmin"))
 
     private fun session(json: String) = JSONObject(json).let {
         ServerAccount(base, it.getString("token"), it.getString("name"), it.getBoolean("isAdmin"))
@@ -139,3 +149,5 @@ class ServerClient(url: String, private val token: String? = null) {
 private fun JSONArray.objects() = List(length()) { getJSONObject(it) }
 
 private fun JSONObject.stringOrNull(name: String) = if (isNull(name)) null else getString(name)
+
+private fun JSONObject.longOrNull(name: String) = if (isNull(name)) null else getLong(name)

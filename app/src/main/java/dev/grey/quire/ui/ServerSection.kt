@@ -4,9 +4,11 @@ import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -15,6 +17,7 @@ import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
@@ -45,12 +48,13 @@ private val NAME_KEYBOARD = KeyboardOptions(autoCorrectEnabled = false)
 
 private val SHAPE = RoundedCornerShape(12.dp)
 
+/** [onSignedIn] runs once signing in succeeds. */
 @Composable
-fun ServerSection(repo: BookRepository) {
+fun ServerSection(repo: BookRepository, onSignedIn: () -> Unit) {
     val server by repo.server.collectAsStateWithLifecycle()
     SectionHeader("Server")
     Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        server?.let { SignedIn(repo, it) } ?: SignInForm(repo)
+        server?.let { SignedIn(repo, it) } ?: SignInForm(repo, onSignedIn)
     }
 }
 
@@ -79,7 +83,7 @@ private fun SignedIn(repo: BookRepository, account: ServerAccount) {
 }
 
 @Composable
-private fun SignInForm(repo: BookRepository) {
+private fun SignInForm(repo: BookRepository, onSignedIn: () -> Unit) {
     val scope = rememberCoroutineScope()
     val url = rememberTextFieldState(DEFAULT_SERVER)
     val name = rememberTextFieldState()
@@ -111,25 +115,31 @@ private fun SignInForm(repo: BookRepository) {
             scope.launch {
                 error = repo.signIn(url.text.toString(), name.text.toString(), password.text.toString())
                 busy = false
+                if (error == null) onSignedIn()
             }
         },
         Modifier.fillMaxWidth().heightIn(min = 52.dp),
         enabled = !busy && url.text.isNotBlank() && name.text.isNotBlank() && password.text.isNotEmpty(),
         shape = SHAPE,
-    ) { Text("Sign in") }
+    ) {
+        if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Sign in")
+    }
 }
 
 /** Lets an admin add users, reset passwords and remove anyone but themselves. */
 @Composable
 private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    var users by remember { mutableStateOf(emptyList<ServerUser>()) }
+    var users by remember { mutableStateOf<List<ServerUser>?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var resetting by remember { mutableStateOf<ServerUser?>(null) }
     var removing by remember { mutableStateOf<ServerUser?>(null) }
     var adding by remember { mutableStateOf(false) }
     suspend fun load() {
-        runCatching { repo.serverUsers() }.onSuccess { users = it }.onFailure { error = "Could not load users" }
+        runCatching { repo.serverUsers() }.onSuccess { users = it }.onFailure {
+            users = users.orEmpty()
+            error = "Could not load users"
+        }
     }
     LaunchedEffect(Unit) { load() }
 
@@ -140,9 +150,19 @@ private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Uni
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                users.forEach { user ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(user.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (users == null) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(16.dp))
+                users.orEmpty().forEach { user ->
+                    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(user.name, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (user.isAdmin) {
+                            Text(
+                                "admin",
+                                Modifier.padding(start = 8.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.weight(1f))
                         if (user.name != self) {
                             TextButton(onClick = { resetting = user }) { Text("Reset") }
                             TextButton(onClick = { removing = user }) { Text("Remove") }
@@ -155,23 +175,15 @@ private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Uni
 
     resetting?.let { user ->
         val password = rememberTextFieldState()
-        AlertDialog(
-            onDismissRequest = { resetting = null },
-            title = { Text("New password for ${user.name}") },
-            text = { OutlinedSecureTextField(password, Modifier.fillMaxWidth()) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        resetting = null
-                        scope.launch {
-                            error = runCatching { repo.resetPassword(user, password.text.toString()) }
-                                .exceptionOrNull()?.let { "Could not reset ${user.name}'s password" }
-                        }
-                    },
-                    enabled = password.text.isNotEmpty(),
-                ) { Text("Save") }
-            },
-        )
+        FormDialog(
+            title = "New password for ${user.name}",
+            action = "Save",
+            ready = password.text.isNotEmpty(),
+            onDismiss = { resetting = null },
+            submit = { repo.resetPassword(user, password.text.toString()) },
+        ) {
+            OutlinedSecureTextField(password, Modifier.fillMaxWidth())
+        }
     }
 
     removing?.let { user ->

@@ -77,16 +77,16 @@ val Libron = FontFamily(
 )
 
 /**
- * Opens fully expanded so short sheets never clip their content at half height. It stays below the status bar because
- * otherwise a tall sheet pads its content out from under the bar and the padding shrinks as it is dragged down, so the
- * sheet resizes mid-drag, its anchors move and the drag snaps back and forth.
+ * Opens fully [expanded] so short sheets never clip their content at half height, or else at half height to keep the page
+ * in view. It stays below the status bar because otherwise a tall sheet pads its content out from under the bar and the
+ * padding shrinks as it is dragged down, so the sheet resizes mid-drag, its anchors move and the drag snaps back and forth.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
+fun Sheet(onDismiss: () -> Unit, expanded: Boolean = true, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
     onDismiss,
     Modifier.statusBarsPadding().displayCutoutPadding(),
-    rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    rememberModalBottomSheetState(skipPartiallyExpanded = expanded),
     content = content,
 )
 

@@ -14,14 +14,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONException
 import java.io.File
@@ -55,9 +60,21 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     private val syncRequests = AtomicLong()
     private var syncedThrough = 0L
 
-    // Broken files are skipped until they change instead of being copied on every sync.
-    private val failed = HashSet<SourceFile>()
-    private val failedDownloads = HashSet<String>()
+    @Volatile
+    private var syncError: String? = null
+
+    // Unreadable EPUBs are skipped until they change or the library is refreshed, instead of being copied on every sync.
+    private val failed = ConcurrentHashMap.newKeySet<SourceFile>()
+    private val failedDownloads = ConcurrentHashMap.newKeySet<String>()
+
+    /** The book open in the reader, whose content syncs leave alone until it closes. */
+    @Volatile
+    var openBook: Long? = null
+
+    private val _messages = Channel<String>(Channel.BUFFERED)
+
+    /** Notices for the library to show, such as the server ending this device's session. */
+    val messages = _messages.receiveAsFlow()
 
     // Sidecars already merged, by document URI and last modified time.
     private val mergedSidecars = HashMap<String, Long>()
@@ -98,29 +115,34 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         val coverFile = File(coversDir, fileName.substringBeforeLast('.'))
         try {
             copy(file)
-            ZipFile(file).use { zip ->
-                val pkg = readPackage(zip)
-                require(pkg.spine.isNotEmpty()) { "This EPUB has no readable chapters" }
-                val cover = pkg.coverHref?.let { href ->
-                    zip.entryStream(href)?.use { input ->
-                        coverFile.outputStream().use(input::copyTo)
-                        coverFile.name
+            val (book, chapters, toc) = try {
+                ZipFile(file).use { zip ->
+                    val pkg = readPackage(zip)
+                    require(pkg.spine.isNotEmpty()) { "This EPUB has no readable chapters" }
+                    val cover = pkg.coverHref?.let { href ->
+                        zip.entryStream(href)?.use { input ->
+                            coverFile.outputStream().use(input::copyTo)
+                            coverFile.name
+                        }
                     }
+                    val titles = pkg.chapterTitles()
+                    Triple(
+                        Book(
+                            title = pkg.title ?: name.substringBeforeLast('.'),
+                            author = pkg.author,
+                            fileName = fileName,
+                            coverFile = cover,
+                            chapterCount = pkg.spine.size,
+                            addedAt = System.currentTimeMillis(),
+                        ),
+                        pkg.spine.mapIndexed { i, item -> Chapter(0, i, item.href, titles[i], item.byteSize) },
+                        pkg.toc.mapIndexed { i, item -> TocEntry(0, i, item.title, item.depth, item.chapterIndex, item.fragment) },
+                    )
                 }
-                val titles = pkg.chapterTitles()
-                store(
-                    Book(
-                        title = pkg.title ?: name.substringBeforeLast('.'),
-                        author = pkg.author,
-                        fileName = fileName,
-                        coverFile = cover,
-                        chapterCount = pkg.spine.size,
-                        addedAt = System.currentTimeMillis(),
-                    ),
-                    pkg.spine.mapIndexed { i, item -> Chapter(0, i, item.href, titles[i], item.byteSize) },
-                    pkg.toc.mapIndexed { i, item -> TocEntry(0, i, item.title, item.depth, item.chapterIndex, item.fragment) },
-                )
+            } catch (e: Exception) {
+                throw UnreadableEpub(e)
             }
+            store(book, chapters, toc)
         } catch (e: Throwable) {
             file.delete()
             coverFile.delete()
@@ -185,43 +207,54 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     }
 
     /**
-     * Brings the library in line with the watched folders. Calls made while a sync runs share the next
+     * Brings the library in line with the watched folders and server. Calls made while a sync runs share the next
      * one, so a burst of resumes and refreshes scans once more at most. Syncs run in the app scope so leaving the
-     * library never cuts an import short.
+     * library never cuts an import short. Returns why a folder or the server could not be read, or null.
      */
-    suspend fun sync() {
+    suspend fun sync(): String? {
         val ticket = syncRequests.incrementAndGet()
         scope.launch {
             syncLock.withLock {
                 if (syncedThrough >= ticket) return@withLock
                 val start = syncRequests.get()
                 try {
-                    syncFolders()
-                    syncServer()
+                    val folderError = syncFolders()
+                    syncError = syncServer() ?: folderError
                 } finally {
                     _syncing.value = false
                 }
                 syncedThrough = start
             }
         }.join()
+        return syncError
     }
 
-    private suspend fun syncFolders() {
+    /** Syncs again, retrying books that could not be read before. */
+    suspend fun refresh(): String? {
+        failed.clear()
+        failedDownloads.clear()
+        return sync()
+    }
+
+    private suspend fun syncFolders(): String? {
+        var error: String? = null
         val sourced = dao.sourcedBooks()
         for (folder in settings.folders.value) {
             val tree = Uri.parse(folder)
             val prefix = "$folder/document/"
             val scan = scan(tree)
+            if (scan == null) error = "Could not read a books folder"
             val plan = planSync(scan?.books, sourced.filter { it.sourceUri!!.startsWith(prefix) })
             plan.removed.forEach { delete(it) }
             val work = plan.added.map { null to it } + plan.updated
             for ((book, file) in work) {
-                if (file in failed) continue
+                if (file in failed || book != null && book.id == openBook) continue
                 _syncing.value = true
-                runCatching { importSource(file, book) }.onFailure { failed += file }
+                runCatching { importSource(file, book) }.onFailure { if (it is UnreadableEpub) failed += file }
             }
             scan?.let { mergeSidecars(it) }
         }
+        return error
     }
 
     /** Adopts newer positions and reading days from sidecars that changed since they were last merged. */
@@ -244,7 +277,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     /** Adopts [remote]'s position when it is newer and each reading day's largest counts. */
     private suspend fun mergeState(book: Book, remote: Sidecar) {
         adoptedPosition(book, remote.position)?.let {
-            dao.savePosition(book.id, it.chapterIndex, it.blockIndex, it.offset, it.progress, it.updatedAt)
+            dao.adoptPosition(book.id, it.chapterIndex, it.blockIndex, it.offset, it.progress, it.updatedAt)
         }
         sessionWrites.withLock {
             val merge = mergeDays(dao.allSessions(book.id), remote.days)
@@ -277,22 +310,35 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         null
     }
 
-    /** Ends this device's session and forgets the server's undownloaded books. Downloaded ones stay readable offline. */
+    /**
+     * Sends reading the server has not seen yet, then ends this device's session and forgets the server's books,
+     * so another account signing in never sees or sends this one's reading. Signing in again brings it back.
+     */
     suspend fun signOut() {
-        val client = client()
-        forgetServer()
-        client?.let { scope.launch(Dispatchers.IO) { runCatching { it.logout() } } }
+        val client = client() ?: return
+        // The app scope keeps the sign out form appearing from cancelling this halfway.
+        scope.launch {
+            // Waiting for a running sync keeps it from adding the server's books back.
+            syncLock.withLock {
+                // Offline, the first failure ends the attempt instead of waiting out a timeout for every book.
+                runCatching { dao.serverBooks().filter { it.stateDirty }.forEach { push(client, it.id) } }
+                forgetServer()
+            }
+            runCatching { client.logout() }
+        }.join()
     }
 
-    private suspend fun forgetServer() = withContext(Dispatchers.IO) {
+    private suspend fun forgetServer() {
         settings.setServer(null)
-        dao.serverBooks().filter { it.isRemote }.forEach { delete(it) }
+        dao.serverBooks().forEach { delete(it) }
     }
 
     /** Everyone with an account on the server, for admins. */
     suspend fun serverUsers(): List<ServerUser> = signedIn { it.users() }
 
-    suspend fun resetPassword(user: ServerUser, password: String) = signedIn { it.resetPassword(user.id, password) }
+    /** Sets [user]'s password, returning why it failed otherwise. */
+    suspend fun resetPassword(user: ServerUser, password: String): String? =
+        failure("Could not reset ${user.name}'s password") { it.resetPassword(user.id, password) }
 
     suspend fun removeUser(user: ServerUser) = signedIn { it.deleteUser(user.id) }
 
@@ -310,74 +356,114 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     private suspend fun <T> signedIn(call: (ServerClient) -> T): T = withContext(Dispatchers.IO) { call(client() ?: error("Not signed in")) }
 
-    private suspend fun syncServer() {
-        val account = settings.server.value ?: return
+    /** Returns why the server could not be reached, or null. */
+    private suspend fun syncServer(): String? {
+        val account = settings.server.value ?: return null
+        _syncing.value = true
         val client = ServerClient(account.url, account.token)
-        val entries = runCatching { client.books() }.getOrElse {
+        val entries = try {
+            val me = client.me()
+            if (me.isAdmin != account.isAdmin && settings.server.value == account) settings.setServer(account.copy(isAdmin = me.isAdmin))
+            client.books()
+        } catch (e: Exception) {
+            if ((e as? ServerException)?.code != 401) return "Could not reach the server"
             // The session ended elsewhere, such as by a password reset, so show the sign in form again.
-            if ((it as? ServerException)?.code == 401 && settings.server.value == account) forgetServer()
-            return
+            if (settings.server.value == account) {
+                forgetServer()
+                _messages.trySend("Signed out — sign in again")
+            }
+            return null
         }
         val books = dao.serverBooks().associateBy { it.serverId }
         val found = entries.mapTo(HashSet()) { it.id }
         books.values.filter { it.isRemote && it.serverId !in found }.forEach { delete(it) }
-        for (entry in entries) {
-            val book = books[entry.id]
-            runCatching {
-                when {
-                    book == null -> dao.insert(
-                        Book(
-                            title = entry.title ?: entry.filename.substringBeforeLast('.'),
-                            author = entry.author,
-                            fileName = "${entry.id}.epub",
-                            coverFile = fetchCover(client, entry),
-                            chapterCount = 0,
-                            addedAt = entry.updatedAt,
-                            serverId = entry.id,
-                            serverCoverHash = entry.coverHash,
-                        ),
-                    )
-                    book.isRemote -> if (book.serverCoverHash != entry.coverHash) {
-                        val cover = fetchCover(client, entry)
-                        dao.update(book.copy(coverFile = cover, serverCoverHash = entry.coverHash))
-                        // A removed download keeps the cover from its EPUB until the server cover changes.
-                        if (book.coverFile != cover) coverFile(book)?.delete()
-                    }
-                    else -> {
-                        if (book.serverHash != entry.epubHash && entry.epubHash !in failedDownloads) {
-                            _syncing.value = true
-                            runCatching { fetch(client, book) }.onFailure { failedDownloads += entry.epubHash }
-                        }
-                        // Sending first lets the server's reply carry every device's state in one request.
-                        val current = dao.book(book.id) ?: return@runCatching
-                        val json = sidecarOf(current, sessionWrites.withLock { dao.allSessions(book.id) }).toJson()
-                        client.putState(entry.id, json)?.let { mergeState(current, it) }
-                    }
+        val covers = Semaphore(COVER_DOWNLOADS)
+        coroutineScope {
+            for (entry in entries) {
+                val book = books[entry.id]
+                if (book == null || book.isRemote && book.serverCoverHash != entry.coverHash) {
+                    launch { covers.withPermit { runCatching { placeholder(client, entry, book) } } }
                 }
             }
         }
+        for (entry in entries) {
+            val book = books[entry.id] ?: continue
+            if (!book.isRemote && book.serverHash != entry.epubHash && entry.epubHash !in failedDownloads && book.id != openBook) {
+                runCatching { fetch(client, book) }.onFailure { if (it is UnreadableEpub) failedDownloads += entry.epubHash }
+            }
+            // Only state that changed here or on the server since the last exchange is sent. Undownloaded books
+            // only send reading left from a removed download.
+            val current = dao.book(book.id) ?: continue
+            if (current.stateDirty || !current.isRemote && current.serverStateAt != entry.stateUpdatedAt) runCatching { push(client, book.id) }
+        }
+        return null
     }
 
-    /** Downloads the server cover of an undownloaded book, named after the book so updates replace it. */
-    private fun fetchCover(client: ServerClient, entry: ServerBook): String? {
-        val file = File(coversDir, "server-${entry.id}")
-        if (entry.coverHash == null) {
-            file.delete()
-            return null
+    /** Adds [entry] as an undownloaded book, or updates the cover of its undownloaded [book]. */
+    private suspend fun placeholder(client: ServerClient, entry: ServerBook, book: Book?) {
+        val cover = fetchCover(client, entry)
+        when {
+            book == null -> dao.insert(
+                Book(
+                    title = entry.title ?: entry.filename.substringBeforeLast('.'),
+                    author = entry.author,
+                    fileName = "${entry.id}.epub",
+                    coverFile = cover,
+                    chapterCount = 0,
+                    addedAt = entry.updatedAt,
+                    serverId = entry.id,
+                    serverCoverHash = entry.coverHash,
+                ),
+            )
+            // A removed download keeps the cover from its EPUB until the server cover changes.
+            dao.updateCover(book.id, cover, entry.coverHash) > 0 -> coverFile(book)?.delete()
+            // Downloaded meanwhile, so the book shows its EPUB's cover.
+            else -> cover?.let { File(coversDir, it).delete() }
         }
+    }
+
+    /** Downloads the server cover, named after its hash so a changed cover never shows a cached image of the old one. */
+    private fun fetchCover(client: ServerClient, entry: ServerBook): String? {
+        val hash = entry.coverHash ?: return null
+        val file = File(coversDir, "server-${entry.id}-${hash.take(16)}")
         client.cover(entry.id, file)
         return file.name
+    }
+
+    /**
+     * Sends [bookId]'s position and reading days and adopts the server's merge of every device's. Reading saved
+     * meanwhile marks the book again, so it is sent next time.
+     */
+    private suspend fun push(client: ServerClient, bookId: Long) {
+        dao.setStateDirty(bookId, false)
+        try {
+            val book = dao.book(bookId) ?: return
+            val json = sidecarOf(book, sessionWrites.withLock { dao.allSessions(bookId) }).toJson()
+            val state = client.putState(book.serverId!!, json)
+            // An undownloaded book has no chapters to place a position in, so it adopts the server's state on download.
+            if (!book.isRemote) {
+                state.sidecar?.let { mergeState(book, it) }
+                dao.setServerStateAt(bookId, state.updatedAt)
+            }
+        } catch (e: Exception) {
+            dao.setStateDirty(bookId, true)
+            throw e
+        }
     }
 
     /** Replaces [book]'s content with the server's current EPUB, keeping its reading state. */
     private suspend fun fetch(client: ServerClient, book: Book) {
         var hash = ""
         copyAndParse("${book.title}.epub", { hash = client.download(book.serverId!!, it) }) { fresh, chapters, toc ->
-            val old = dao.replaceBook(book.id, fresh.copy(serverId = book.serverId, serverHash = hash, serverCoverHash = book.serverCoverHash), chapters, toc)
-                ?: error("Book was deleted")
-            deleteFiles(old)
+            replace(book.id, fresh.copy(serverId = book.serverId, serverHash = hash, serverCoverHash = book.serverCoverHash), chapters, toc)
         }
         index(book.id)
+    }
+
+    /** Swaps in a book's new content unless the reader has it open. */
+    private suspend fun replace(bookId: Long, fresh: Book, chapters: List<Chapter>, toc: List<TocEntry>) {
+        check(bookId != openBook) { "Book is open" }
+        deleteFiles(dao.replaceBook(bookId, fresh, chapters, toc) ?: error("Book was deleted"))
     }
 
     /** Downloads an undownloaded server book and adopts its server state. It continues if the caller leaves. */
@@ -387,19 +473,22 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             _downloading.update { it + book.id }
             try {
                 fetch(client, book)
-                runCatching { client.state(book.serverId!!)?.let { mergeState(dao.book(book.id)!!, it) } }
+                runCatching {
+                    val state = client.state(book.serverId!!)
+                    state.sidecar?.let { mergeState(dao.book(book.id)!!, it) }
+                    dao.setServerStateAt(book.id, state.updatedAt)
+                }
             } finally {
                 _downloading.update { it - book.id }
             }
         }.await()
     }
 
-    /** Sends [bookId]'s position and reading days to the server, ignoring failures so offline reading never notices. */
+    /** Sends [bookId]'s unsent reading to the server, ignoring failures so offline reading never notices. */
     suspend fun pushState(bookId: Long) = withContext(Dispatchers.IO) {
-        val book = dao.book(bookId)?.takeUnless { it.serverId == null || it.isRemote } ?: return@withContext
+        dao.book(bookId)?.takeIf { it.serverId != null && it.stateDirty } ?: return@withContext
         val client = client() ?: return@withContext
-        val json = sidecarOf(book, sessionWrites.withLock { dao.allSessions(bookId) }).toJson()
-        runCatching { client.putState(book.serverId!!, json) }
+        runCatching { push(client, bookId) }
     }
 
     /** Everyone's reading of [bookId] when it comes from a reachable server. */
@@ -452,8 +541,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             if (existing == null) {
                 dao.insertBook(fresh, chapters, toc)
             } else {
-                val old = dao.replaceBook(existing.id, fresh, chapters, toc) ?: error("Book was deleted")
-                deleteFiles(old)
+                replace(existing.id, fresh, chapters, toc)
                 existing.id
             }
         }
@@ -518,8 +606,14 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             Document.COLUMN_SIZE,
         )
         const val READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+
+        // Covers are small, so a few download at once.
+        const val COVER_DOWNLOADS = 4
     }
 }
+
+/** An EPUB that failed to parse, as opposed to one that could not be copied or downloaded. */
+class UnreadableEpub(cause: Throwable) : Exception(cause)
 
 /** A document found in a watched folder. [path] is relative to the folder. */
 data class SourceFile(val uri: String, val path: String, val modifiedAt: Long, val size: Long)
@@ -547,8 +641,9 @@ fun planSync(files: List<SourceFile>?, books: List<Book>): SyncPlan {
 
 /**
  * Carries this book's identity, title and reading state over to a re-imported [fresh] copy. Progress is
- * rescaled by size since updated books usually only gain chapters, and a position past the new last
- * chapter moves to its start. The reader clamps block indices when it opens the chapter.
+ * rescaled by size since updated books usually only gain chapters, unless the old size is unknown because
+ * the download was removed. A position past the new last chapter moves to its start. The reader clamps
+ * block indices when it opens the chapter.
  */
 fun Book.updatedFrom(fresh: Book, oldBytes: Long, newBytes: Long): Book {
     val last = fresh.chapterCount - 1
@@ -559,8 +654,10 @@ fun Book.updatedFrom(fresh: Book, oldBytes: Long, newBytes: Long): Book {
         chapterIndex = chapterIndex.coerceAtMost(last),
         blockIndex = if (clamped) 0 else blockIndex,
         scrollOffset = if (clamped) 0 else scrollOffset,
-        progress = if (newBytes > 0) (progress * oldBytes / newBytes).coerceIn(0f, 1f) else 0f,
+        progress = if (oldBytes > 0 && newBytes > 0) (progress * oldBytes / newBytes).coerceIn(0f, 1f) else progress,
         addedAt = addedAt,
         lastReadAt = lastReadAt,
+        stateDirty = stateDirty,
+        serverStateAt = serverStateAt,
     )
 }

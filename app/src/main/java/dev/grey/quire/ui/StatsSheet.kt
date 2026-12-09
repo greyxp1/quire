@@ -1,6 +1,8 @@
 package dev.grey.quire.ui
 
 import android.text.format.DateUtils
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -76,12 +78,16 @@ fun StatsSheet(bookId: Long, repo: BookRepository, outlook: BookOutlook, onDismi
                 item { Heading("Readers") }
                 items(list) { r ->
                     val small = MaterialTheme.typography.bodyMedium
-                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                        Text(r.name, Modifier.weight(1f), style = small, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(r.progress?.let { "${(it * 100).roundToInt()}%" }.orEmpty(), Modifier.width(48.dp), style = small, color = muted, textAlign = TextAlign.End)
-                        Text(r.chapterIndex?.let { "Ch. ${it + 1}" }.orEmpty(), Modifier.width(64.dp), style = small, color = muted, textAlign = TextAlign.End)
-                        Text(r.wpm?.let { "${it.roundToInt()} wpm" }.orEmpty(), Modifier.width(72.dp), style = small, color = muted, textAlign = TextAlign.End)
-                        Text(formatMinutes(r.activeMs / 60_000.0), Modifier.width(80.dp), style = small, color = muted, textAlign = TextAlign.End)
+                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Row {
+                            Text(r.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            r.progress?.let { Text("${(it * 100).roundToInt()}%", color = muted) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            r.chapterIndex?.let { Text("Ch. ${it + 1}", style = small, color = muted) }
+                            r.wpm?.let { Text("${it.roundToInt()} wpm", style = small, color = muted) }
+                            Text(formatMinutes(r.activeMs / 60_000.0), style = small, color = muted)
+                        }
                     }
                 }
             }

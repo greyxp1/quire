@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -45,6 +46,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.materialIcon
 import androidx.compose.material.icons.materialPath
+import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -138,6 +140,17 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         onDispose { if (!overlay) insets?.show(WindowInsetsCompat.Type.systemBars()) }
     }
 
+    if (controller.failed) {
+        Column(
+            Modifier.fillMaxSize().background(settings.background).padding(24.dp),
+            Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+            Alignment.CenterHorizontally,
+        ) {
+            Text("This book could not be opened", color = settings.text, textAlign = TextAlign.Center)
+            Button(onClose) { Text("Back") }
+        }
+        return
+    }
     val book = controller.book
     val zip = controller.zip
     if (book == null || zip == null) {

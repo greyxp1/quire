@@ -20,7 +20,8 @@ import kotlinx.coroutines.flow.Flow
 /**
  * [sourceUri] is the watched-folder document this book was imported from. [serverId] marks a book from the
  * Quire server, whose downloaded EPUB has hash [serverHash] and whose undownloaded placeholder shows the
- * server cover with hash [serverCoverHash].
+ * server cover with hash [serverCoverHash]. [stateDirty] marks reading not yet sent to the server, and
+ * [serverStateAt] is the server's stamp for the reading state last exchanged with it.
  */
 @Entity(tableName = "books", indices = [Index("sourceUri")])
 data class Book(
@@ -43,6 +44,8 @@ data class Book(
     val serverId: String? = null,
     val serverHash: String? = null,
     val serverCoverHash: String? = null,
+    @ColumnInfo(defaultValue = "0") val stateDirty: Boolean = false,
+    val serverStateAt: Long? = null,
 )
 
 /** A server book that is only a cover in the library until it is downloaded. */
@@ -137,6 +140,16 @@ interface BookDao {
     @Update
     suspend fun update(book: Book)
 
+    // Only undownloaded books change, so a download finishing meanwhile keeps its EPUB's cover.
+    @Query("UPDATE books SET coverFile = :coverFile, serverCoverHash = :serverCoverHash WHERE id = :bookId AND serverHash IS NULL")
+    suspend fun updateCover(bookId: Long, coverFile: String?, serverCoverHash: String?): Int
+
+    @Query("UPDATE books SET stateDirty = :dirty WHERE id = :bookId")
+    suspend fun setStateDirty(bookId: Long, dirty: Boolean)
+
+    @Query("UPDATE books SET serverStateAt = :at WHERE id = :bookId")
+    suspend fun setServerStateAt(bookId: Long, at: Long?)
+
     /** Swaps in re-imported content while keeping the book's id, reading state and sessions, and returns the old row. */
     @Transaction
     suspend fun replaceBook(bookId: Long, fresh: Book, chapters: List<Chapter>, toc: List<TocEntry>): Book? {
@@ -162,9 +175,19 @@ interface BookDao {
 
     @Query(
         "UPDATE books SET chapterIndex = :chapterIndex, blockIndex = :blockIndex, scrollOffset = :scrollOffset, " +
-            "progress = :progress, lastReadAt = :now WHERE id = :bookId",
+            "progress = :progress, lastReadAt = :now, stateDirty = 1 WHERE id = :bookId",
     )
     suspend fun savePosition(bookId: Long, chapterIndex: Int, blockIndex: Int, scrollOffset: Int, progress: Float, now: Long)
+
+    /**
+     * Like [savePosition] for a position from another device, which the server already has. A position saved here
+     * meanwhile is newer and stays.
+     */
+    @Query(
+        "UPDATE books SET chapterIndex = :chapterIndex, blockIndex = :blockIndex, scrollOffset = :scrollOffset, " +
+            "progress = :progress, lastReadAt = :now WHERE id = :bookId AND (lastReadAt IS NULL OR lastReadAt < :now)",
+    )
+    suspend fun adoptPosition(bookId: Long, chapterIndex: Int, blockIndex: Int, scrollOffset: Int, progress: Float, now: Long)
 
     @Query("UPDATE books SET title = :title WHERE id = :bookId")
     suspend fun rename(bookId: Long, title: String)
@@ -195,6 +218,14 @@ interface BookDao {
 
     @Upsert
     suspend fun upsert(session: ReadingSession): Long
+
+    /** Saves this device's reading day and marks the book for sending. */
+    @Transaction
+    suspend fun saveDay(session: ReadingSession): Long {
+        val id = upsert(session)
+        setStateDirty(session.bookId, true)
+        return id
+    }
 
     @Upsert
     suspend fun upsert(sessions: List<ReadingSession>)
@@ -228,7 +259,7 @@ interface BookDao {
     fun totals(bookId: Long?): Flow<ReadingTotals>
 }
 
-@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 4, exportSchema = false)
+@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 5, exportSchema = false)
 abstract class QuireDatabase : RoomDatabase() {
     abstract fun dao(): BookDao
 }
@@ -254,4 +285,11 @@ val MIGRATION_3_4 = Migration(3, 4) { db ->
     db.execSQL("ALTER TABLE `books` ADD COLUMN `serverId` TEXT")
     db.execSQL("ALTER TABLE `books` ADD COLUMN `serverHash` TEXT")
     db.execSQL("ALTER TABLE `books` ADD COLUMN `serverCoverHash` TEXT")
+}
+
+// Existing server books are sent once, since older versions kept no record of what the server has.
+val MIGRATION_4_5 = Migration(4, 5) { db ->
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `stateDirty` INTEGER NOT NULL DEFAULT 0")
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `serverStateAt` INTEGER")
+    db.execSQL("UPDATE `books` SET `stateDirty` = 1 WHERE `serverId` IS NOT NULL")
 }

@@ -63,6 +63,10 @@ class ReaderController(
 ) {
     var book by mutableStateOf<Book?>(null)
         private set
+
+    /** True when the book is gone or its EPUB cannot be read. */
+    var failed by mutableStateOf(false)
+        private set
     var zip: ZipFile? = null
         private set
     var window by mutableStateOf<List<ParsedChapter>>(emptyList())
@@ -103,11 +107,15 @@ class ReaderController(
     }
 
     fun open() = scope.launch {
-        val b = repo.dao.book(bookId) ?: return@launch
+        repo.openBook = bookId
+        val b = repo.dao.book(bookId)
         val chapterFlow = repo.dao.chapters(bookId)
         chapters = chapterFlow.first()
-        if (chapters.isEmpty()) return@launch
-        zip = withContext(Dispatchers.IO) { ZipFile(repo.bookFile(b)) }
+        zip = b?.takeIf { chapters.isNotEmpty() }?.let { withContext(Dispatchers.IO) { runCatching { ZipFile(repo.bookFile(it)) }.getOrNull() } }
+        if (b == null || zip == null) {
+            failed = true
+            return@launch
+        }
         session = repo.sessionWrites.withLock { repo.dao.sessions(bookId, 1).first().firstOrNull() }
             ?.takeIf { readingDay(it.startedAt) == readingDay(now()) }
         // Stats load before the book shows so reading positions map to words from the start.
@@ -121,6 +129,7 @@ class ReaderController(
     }
 
     fun close() {
+        if (repo.openBook == bookId) repo.openBook = null
         zip?.close()
     }
 
@@ -191,7 +200,8 @@ class ReaderController(
 
     fun jumpTo(target: Position, from: Position) {
         if (target.chapter !in chapters.indices) return
-        undoStack.add(from)
+        // Repeated jumps before the list moves all start from the same place.
+        if (undoStack.lastOrNull()?.let { it.chapter == from.chapter && it.block == from.block } != true) undoStack.add(from)
         redoStack.clear()
         move(target)
     }
@@ -354,7 +364,7 @@ class ReaderController(
             repo.sessionWrites.withLock {
                 // Rows are keyed by start time here so their id never crosses threads.
                 val id = sessionIds[updated.startedAt] ?: updated.id
-                val inserted = repo.dao.upsert(updated.copy(id = id))
+                val inserted = repo.dao.saveDay(updated.copy(id = id))
                 if (id == 0L) sessionIds[updated.startedAt] = inserted
             }
         }

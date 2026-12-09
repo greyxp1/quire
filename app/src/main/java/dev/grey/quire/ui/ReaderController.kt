@@ -3,9 +3,11 @@ package dev.grey.quire.ui
 import android.util.LruCache
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import dev.grey.quire.data.Book
 import dev.grey.quire.data.BookRepository
 import dev.grey.quire.data.Chapter
@@ -22,6 +24,7 @@ import dev.grey.quire.stats.readingSpeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -35,6 +38,10 @@ data class Position(val chapter: Int, val block: Int, val offset: Int = 0)
 private const val CACHE_CHAPTERS = 7
 private const val WINDOW_CHAPTERS = 4
 private const val EDGE_ITEMS = 8
+
+// Lazy lists find their first visible item's key only within about 100 items of its last index,
+// so blocks above the viewport are added or removed in smaller steps, one per frame.
+private const val SHIFT_STEP = 64
 
 // Shared by every reader so one that opens after another closes sees the reading day it wrote.
 private val sessionWrites = Mutex()
@@ -62,6 +69,14 @@ class ReaderController(
         private set
     var window by mutableStateOf<List<ParsedChapter>>(emptyList())
         private set
+
+    /** Leading blocks of the first window chapter kept out of the list while it is revealed or trimmed. */
+    var skip by mutableIntStateOf(0)
+        private set
+
+    /** The window change in progress, which holds off further changes until it finishes. */
+    var resizing by mutableStateOf<Job?>(null)
+        private set
     var scrollRequest by mutableStateOf<Position?>(null)
     var initial = Position(0, 0)
         private set
@@ -72,7 +87,6 @@ class ReaderController(
     private var stats by mutableStateOf<List<Chapter>>(emptyList())
     private val cache = LruCache<Int, ParsedChapter>(CACHE_CHAPTERS)
     private val loading = HashMap<Int, Deferred<ParsedChapter>>()
-    private var extending = false
     private var toc: List<TocEntry>? = null
 
     val chapterCount get() = chapters.size
@@ -127,56 +141,57 @@ class ReaderController(
         for (i in intArrayOf(index - 1, index + 1)) if (i in chapters.indices && cache[i] == null) scope.launch { chapter(i) }
     }
 
-    /** Maps a list index to its position, or null when the window is empty. */
-    fun locate(index: Int, offset: Int): Position? {
-        var start = 0
-        for (chapter in window) {
-            if (index < start + chapter.blocks.size) return Position(chapter.index, index - start, offset)
-            start += chapter.blocks.size
-        }
-        return window.lastOrNull()?.let { Position(it.index, it.blocks.lastIndex, 0) }
-    }
-
     fun indexOf(position: Position): Int? {
-        var start = 0
+        var start = -skip
         for (chapter in window) {
-            if (chapter.index == position.chapter) return start + position.block.coerceIn(0, chapter.blocks.lastIndex)
+            if (chapter.index == position.chapter) return (start + position.block.coerceIn(0, chapter.blocks.lastIndex)).coerceAtLeast(0)
             start += chapter.blocks.size
         }
         return null
     }
 
-    /** Grows the window when the visible range nears either end and trims chapters far from view. */
-    fun onVisibleRange(first: Int, last: Int) {
-        if (extending || window.isEmpty()) return
-        val total = window.sumOf { it.blocks.size }
-        val head = window.first().index
-        val tail = window.last().index
-        val target = when {
-            last >= total - EDGE_ITEMS && tail + 1 < chapters.size -> tail + 1
-            first <= EDGE_ITEMS && head > 0 -> head - 1
+    /**
+     * Grows the window when the list nears either end and trims chapters more than a chapter away
+     * from view, one change at a time. [before] and [after] count list items outside the visible range.
+     */
+    fun onVisibleRange(firstChapter: Int, lastChapter: Int, before: Int, after: Int) {
+        if (resizing != null || window.isEmpty()) return
+        val head = window.first()
+        val tail = window.last()
+        val job = when {
+            after < EDGE_ITEMS && tail.index + 1 < chapters.size -> scope.launch {
+                window = window + chapter(tail.index + 1)
+                prefetch(tail.index + 1)
+            }
+            before < EDGE_ITEMS && head.index > 0 -> scope.launch {
+                val chapter = chapter(head.index - 1)
+                // Added hidden so the list is unchanged, then revealed in steps the list can follow.
+                window = listOf(chapter) + window
+                skip = chapter.blocks.size
+                while (skip > 0) {
+                    withFrameNanos {}
+                    skip = (skip - SHIFT_STEP).coerceAtLeast(0)
+                }
+                // Lets the last step lay out before the next change reads the visible range.
+                withFrameNanos {}
+                prefetch(chapter.index)
+            }
+            window.size > WINDOW_CHAPTERS && head.index < firstChapter - 1 -> scope.launch {
+                while (skip < head.blocks.size) {
+                    withFrameNanos {}
+                    skip = (skip + SHIFT_STEP).coerceAtMost(head.blocks.size)
+                }
+                window = window.drop(1)
+                skip = 0
+            }
+            window.size > WINDOW_CHAPTERS && tail.index > lastChapter + 1 -> {
+                window = window.dropLast(1)
+                return
+            }
             else -> return
         }
-        val visibleFirst = locate(first, 0)?.chapter ?: return
-        val visibleLast = locate(last, 0)?.chapter ?: return
-        extending = true
-        scope.launch {
-            try {
-                val chapter = chapter(target)
-                var next = if (target > tail) window + chapter else listOf(chapter) + window
-                while (next.size > WINDOW_CHAPTERS) {
-                    next = when {
-                        next.first().index < visibleFirst -> next.drop(1)
-                        next.last().index > visibleLast -> next.dropLast(1)
-                        else -> break
-                    }
-                }
-                window = next
-                prefetch(target)
-            } finally {
-                extending = false
-            }
-        }
+        resizing = job
+        job.invokeOnCompletion { if (resizing === job) resizing = null }
     }
 
     fun jumpTo(target: Position, from: Position?) = scope.launch {
@@ -184,7 +199,9 @@ class ReaderController(
         jumping = true
         from?.let(history::add)
         val chapter = chapter(target.chapter)
+        resizing?.cancel()
         if (window.none { it.index == chapter.index }) window = listOf(chapter)
+        skip = 0
         scrollRequest = target.copy(block = target.block.coerceIn(0, chapter.blocks.lastIndex))
         prefetch(chapter.index)
     }

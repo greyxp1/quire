@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
@@ -145,8 +146,9 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     }
 
     val listState = rememberLazyListState(controller.initial.block, controller.initial.offset)
+    // Keys come from the same layout as the indices, so positions stay right while the window changes.
     val position by remember {
-        derivedStateOf { controller.locate(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset) }
+        derivedStateOf { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { Position(it.chapter, it.block, -it.offset) } }
     }
     val current = position ?: controller.initial
     val percent = (controller.progress(current) * 100).toInt()
@@ -155,8 +157,14 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     val bookLeft = controller.bookWordsLeft(current)?.let { formatMinutes(minutesLeft(it, wpm)) }
 
     LaunchedEffect(listState) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.let { (it.firstOrNull()?.index ?: 0) to (it.lastOrNull()?.index ?: 0) } }
-            .collect { (first, last) -> controller.onVisibleRange(first, last) }
+        // Reading the pending change emits again once it finishes.
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val first = info.visibleItemsInfo.firstOrNull()
+            val last = info.visibleItemsInfo.lastOrNull()
+            if (first == null || last == null || controller.resizing != null) null
+            else listOf(first.chapter, last.chapter, first.index, info.totalItemsCount - 1 - last.index)
+        }.collect { it?.let { (firstChapter, lastChapter, before, after) -> controller.onVisibleRange(firstChapter, lastChapter, before, after) } }
     }
     LaunchedEffect(listState) {
         snapshotFlow { position }.collectLatest {
@@ -231,12 +239,14 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                 ),
                 contentPadding = PaddingValues(horizontal = settings.margin.dp),
             ) {
-                for (chapter in controller.window) {
+                controller.window.forEachIndexed { n, chapter ->
+                    val skip = if (n == 0) controller.skip else 0
                     items(
-                        count = chapter.blocks.size,
-                        key = { (chapter.index.toLong() shl 32) or it.toLong() },
-                        contentType = { chapter.blocks[it]::class },
-                    ) { i ->
+                        count = chapter.blocks.size - skip,
+                        key = { (chapter.index.toLong() shl 32) or (skip + it).toLong() },
+                        contentType = { chapter.blocks[skip + it]::class },
+                    ) { j ->
+                        val i = skip + j
                         Block(
                             block = chapter.blocks[i],
                             style = style,
@@ -479,3 +489,7 @@ fun wordAt(text: String, offset: Int, chapter: Int, block: Int): WordSelection? 
     if (word.none { it.isLetterOrDigit() }) return null
     return WordSelection(word, chapter, block, TextRange(start, end))
 }
+
+// List keys pack the chapter index above the block index.
+private val LazyListItemInfo.chapter get() = ((key as Long) ushr 32).toInt()
+private val LazyListItemInfo.block get() = (key as Long).toInt()

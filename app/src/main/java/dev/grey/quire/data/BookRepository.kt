@@ -241,14 +241,10 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     private fun client() = settings.server.value?.let { ServerClient(it.url, it.token) }
 
-    /**
-     * Signs in to the server at [url], first creating the account when the server's [passcode] is given,
-     * and syncs once signed in. Returns why it failed otherwise.
-     */
-    suspend fun signIn(url: String, name: String, password: String, passcode: String? = null): String? = withContext(Dispatchers.IO) {
+    /** Signs in to the server at [url] and syncs once signed in. Returns why it failed otherwise. */
+    suspend fun signIn(url: String, name: String, password: String): String? = withContext(Dispatchers.IO) {
         val account = try {
-            val client = ServerClient(url)
-            if (passcode == null) client.login(name.trim(), password) else client.register(name.trim(), password, passcode.trim())
+            ServerClient(url).login(name.trim(), password)
         } catch (e: ServerException) {
             return@withContext when {
                 e.code == 401 -> "Wrong name or password"
@@ -281,13 +277,25 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     }
 
     /** Everyone with an account on the server, for admins. */
-    suspend fun serverUsers(): List<ServerUser> = admin { it.users() }
+    suspend fun serverUsers(): List<ServerUser> = signedIn { it.users() }
 
-    suspend fun resetPassword(user: ServerUser, password: String) = admin { it.resetPassword(user.id, password) }
+    suspend fun resetPassword(user: ServerUser, password: String) = signedIn { it.resetPassword(user.id, password) }
 
-    suspend fun removeUser(user: ServerUser) = admin { it.deleteUser(user.id) }
+    suspend fun removeUser(user: ServerUser) = signedIn { it.deleteUser(user.id) }
 
-    private suspend fun <T> admin(call: (ServerClient) -> T): T = withContext(Dispatchers.IO) { call(client() ?: error("Not signed in")) }
+    /** Adds a user, returning why it failed otherwise. */
+    suspend fun addUser(name: String, password: String): String? =
+        failure("Could not add $name") { it.createUser(name.trim(), password) }
+
+    /** Changes this account's password and signs out its other devices, returning why it failed otherwise. */
+    suspend fun changePassword(current: String, new: String): String? =
+        failure("Could not change your password") { it.changePassword(current, new) }
+
+    /** The server's own explanation for a rejected request, or [fallback]. */
+    private suspend fun failure(fallback: String, call: (ServerClient) -> Unit): String? =
+        runCatching { signedIn(call) }.exceptionOrNull()?.let { e -> (e as? ServerException)?.takeIf { it.code < 500 }?.reason ?: fallback }
+
+    private suspend fun <T> signedIn(call: (ServerClient) -> T): T = withContext(Dispatchers.IO) { call(client() ?: error("Not signed in")) }
 
     private suspend fun syncServer() {
         val account = settings.server.value ?: return

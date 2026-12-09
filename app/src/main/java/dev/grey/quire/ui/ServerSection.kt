@@ -16,9 +16,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -41,6 +38,8 @@ import kotlinx.coroutines.launch
 
 private const val DEFAULT_SERVER = "https://greyxp1.root.sx/quire"
 
+private val NAME_KEYBOARD = KeyboardOptions(autoCorrectEnabled = false)
+
 @Composable
 fun ServerSection(repo: BookRepository) {
     val server by repo.server.collectAsStateWithLifecycle()
@@ -57,6 +56,7 @@ fun ServerSection(repo: BookRepository) {
 private fun SignedIn(repo: BookRepository, account: ServerAccount) {
     val scope = rememberCoroutineScope()
     var showUsers by remember { mutableStateOf(false) }
+    var changingPassword by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(account.user, style = MaterialTheme.typography.bodyLarge)
@@ -68,9 +68,11 @@ private fun SignedIn(repo: BookRepository, account: ServerAccount) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
+        TextButton(onClick = { changingPassword = true }) { Text("Password") }
         if (account.isAdmin) TextButton(onClick = { showUsers = true }) { Text("Users") }
         TextButton(onClick = { scope.launch { repo.signOut() } }) { Text("Sign out") }
     }
+    if (changingPassword) PasswordDialog(repo) { changingPassword = false }
     if (showUsers) UsersDialog(repo, account.user) { showUsers = false }
 }
 
@@ -80,24 +82,9 @@ private fun SignInForm(repo: BookRepository) {
     val url = rememberTextFieldState(DEFAULT_SERVER)
     val name = rememberTextFieldState()
     val password = rememberTextFieldState()
-    val passcode = rememberTextFieldState()
-    var joining by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    val plain = KeyboardOptions(autoCorrectEnabled = false)
     Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            listOf("Sign in", "Join").forEachIndexed { i, label ->
-                SegmentedButton(
-                    selected = joining == (i == 1),
-                    onClick = {
-                        joining = i == 1
-                        error = null
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(i, 2),
-                ) { Text(label) }
-            }
-        }
         OutlinedTextField(
             url,
             Modifier.fillMaxWidth(),
@@ -105,29 +92,24 @@ private fun SignInForm(repo: BookRepository) {
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             lineLimits = TextFieldLineLimits.SingleLine,
         )
-        OutlinedTextField(name, Modifier.fillMaxWidth(), label = { Text("Name") }, keyboardOptions = plain, lineLimits = TextFieldLineLimits.SingleLine)
+        OutlinedTextField(name, Modifier.fillMaxWidth(), label = { Text("Name") }, keyboardOptions = NAME_KEYBOARD, lineLimits = TextFieldLineLimits.SingleLine)
         OutlinedSecureTextField(password, Modifier.fillMaxWidth(), label = { Text("Password") })
-        if (joining) {
-            OutlinedTextField(passcode, Modifier.fillMaxWidth(), label = { Text("Passcode") }, keyboardOptions = plain, lineLimits = TextFieldLineLimits.SingleLine)
-        }
         error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
         Button(
             onClick = {
                 busy = true
                 error = null
                 scope.launch {
-                    val code = passcode.text.toString().takeIf { joining }
-                    error = repo.signIn(url.text.toString(), name.text.toString(), password.text.toString(), code)
+                    error = repo.signIn(url.text.toString(), name.text.toString(), password.text.toString())
                     busy = false
                 }
             },
-            enabled = !busy && url.text.isNotBlank() && name.text.isNotBlank() && password.text.isNotEmpty() &&
-                (!joining || passcode.text.isNotBlank()),
-        ) { Text(if (joining) "Join" else "Sign in") }
+            enabled = !busy && url.text.isNotBlank() && name.text.isNotBlank() && password.text.isNotEmpty(),
+        ) { Text("Sign in") }
     }
 }
 
-/** Lets an admin reset passwords and remove anyone but themselves. */
+/** Lets an admin add users, reset passwords and remove anyone but themselves. */
 @Composable
 private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -135,6 +117,7 @@ private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Uni
     var error by remember { mutableStateOf<String?>(null) }
     var resetting by remember { mutableStateOf<ServerUser?>(null) }
     var removing by remember { mutableStateOf<ServerUser?>(null) }
+    var adding by remember { mutableStateOf(false) }
     suspend fun load() {
         runCatching { repo.serverUsers() }.onSuccess { users = it }.onFailure { error = "Could not load users" }
     }
@@ -142,7 +125,7 @@ private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Uni
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        confirmButton = {},
+        confirmButton = { TextButton(onClick = { adding = true }) { Text("Add user") } },
         title = { Text("Users") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -197,4 +180,74 @@ private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Uni
             },
         )
     }
+
+    if (adding) {
+        val name = rememberTextFieldState()
+        val password = rememberTextFieldState()
+        FormDialog(
+            title = "Add user",
+            action = "Add",
+            ready = name.text.isNotBlank() && password.text.isNotEmpty(),
+            onDismiss = { adding = false },
+            submit = { repo.addUser(name.text.toString(), password.text.toString()).also { if (it == null) load() } },
+        ) {
+            OutlinedTextField(name, Modifier.fillMaxWidth(), label = { Text("Name") }, keyboardOptions = NAME_KEYBOARD, lineLimits = TextFieldLineLimits.SingleLine)
+            OutlinedSecureTextField(password, Modifier.fillMaxWidth(), label = { Text("Password") })
+        }
+    }
+}
+
+@Composable
+private fun PasswordDialog(repo: BookRepository, onDismiss: () -> Unit) {
+    val current = rememberTextFieldState()
+    val new = rememberTextFieldState()
+    FormDialog(
+        title = "Change password",
+        action = "Save",
+        ready = current.text.isNotEmpty() && new.text.isNotEmpty(),
+        onDismiss = onDismiss,
+        submit = { repo.changePassword(current.text.toString(), new.text.toString()) },
+    ) {
+        OutlinedSecureTextField(current, Modifier.fillMaxWidth(), label = { Text("Current password") })
+        OutlinedSecureTextField(new, Modifier.fillMaxWidth(), label = { Text("New password") })
+    }
+}
+
+/** Keeps the dialog open with [submit]'s error until it succeeds. */
+@Composable
+private fun FormDialog(
+    title: String,
+    action: String,
+    ready: Boolean,
+    onDismiss: () -> Unit,
+    submit: suspend () -> String?,
+    fields: @Composable () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                fields()
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    busy = true
+                    error = null
+                    scope.launch {
+                        error = submit()
+                        busy = false
+                        if (error == null) onDismiss()
+                    }
+                },
+                enabled = ready && !busy,
+            ) { Text(action) }
+        },
+    )
 }

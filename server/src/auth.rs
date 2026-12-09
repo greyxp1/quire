@@ -1,10 +1,3 @@
-use std::{
-    fs::{self, OpenOptions},
-    io::{ErrorKind, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::Path,
-};
-
 use argon2::{
     Argon2,
     password_hash::{PasswordHasher, PasswordVerifier},
@@ -17,9 +10,6 @@ use crate::{
     Error,
     db::{hex, now_ms},
 };
-
-// Without l, o, 0 and 1, and 32 long so each random byte maps to a character without bias.
-const CODE_ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,45 +25,6 @@ pub struct Account {
     #[serde(flatten)]
     pub user: User,
     created_at: i64,
-}
-
-/// Reads the join code from `path`, first writing a new one that only the owner can read.
-pub fn join_code(path: &Path) -> Result<String, Error> {
-    let code = match fs::read_to_string(path) {
-        Ok(code) => code.trim().to_owned(),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            let mut bytes = [0u8; 8];
-            getrandom::fill(&mut bytes)?;
-            let code: String = bytes
-                .iter()
-                .map(|b| CODE_ALPHABET[usize::from(b % 32)] as char)
-                .collect();
-            if let Some(dir) = path.parent() {
-                fs::create_dir_all(dir)?;
-            }
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(path)?
-                .write_all(format!("{code}\n").as_bytes())?;
-            code
-        }
-        Err(e) => return Err(format!("{}: {e}", path.display()).into()),
-    };
-    if code.is_empty() {
-        return Err(format!("{} is empty", path.display()).into());
-    }
-    Ok(code)
-}
-
-/// Compares digests so the time taken says nothing about how much of `a` matched.
-pub fn same_secret(a: &str, b: &str) -> bool {
-    Sha256::digest(a)
-        .iter()
-        .zip(Sha256::digest(b))
-        .fold(0, |diff, (x, y)| diff | (x ^ y))
-        == 0
 }
 
 pub fn hash_password(password: &str) -> Result<String, Error> {
@@ -97,20 +48,28 @@ fn user_row(row: &rusqlite::Row) -> rusqlite::Result<User> {
     })
 }
 
-/// Adds `name` unless the name is taken, matching case-insensitively. The first user becomes the
-/// admin, as does anyone joining while no admin is left.
+fn account_row(row: &rusqlite::Row) -> rusqlite::Result<Account> {
+    Ok(Account {
+        user: user_row(row)?,
+        created_at: row.get(3)?,
+    })
+}
+
+/// Adds `name` unless the name is taken, matching case-insensitively. Anyone added while no admin
+/// is left becomes one.
 pub fn create_user(
     conn: &Connection,
     name: &str,
     password_hash: &str,
-) -> rusqlite::Result<Option<User>> {
+    admin: bool,
+) -> rusqlite::Result<Option<Account>> {
     conn.query_row(
         "INSERT INTO users (name, password_hash, is_admin, created_at)
-         SELECT ?1, ?2, NOT EXISTS (SELECT 1 FROM users WHERE is_admin), ?3 WHERE true
+         SELECT ?1, ?2, ?3 OR NOT EXISTS (SELECT 1 FROM users WHERE is_admin), ?4 WHERE true
          ON CONFLICT (name) DO NOTHING
-         RETURNING id, name, is_admin",
-        params![name, password_hash, now_ms()],
-        user_row,
+         RETURNING id, name, is_admin, created_at",
+        params![name, password_hash, admin, now_ms()],
+        account_row,
     )
     .optional()
 }
@@ -161,12 +120,7 @@ pub fn end_session(conn: &Connection, token: &str) -> rusqlite::Result<()> {
 
 pub fn accounts(conn: &Connection) -> rusqlite::Result<Vec<Account>> {
     conn.prepare("SELECT id, name, is_admin, created_at FROM users ORDER BY name")?
-        .query_map([], |row| {
-            Ok(Account {
-                user: user_row(row)?,
-                created_at: row.get(3)?,
-            })
-        })?
+        .query_map([], account_row)?
         .collect()
 }
 
@@ -182,18 +136,22 @@ pub fn delete_user(conn: &mut Connection, user: i64) -> rusqlite::Result<bool> {
     Ok(deleted)
 }
 
-/// Replaces `user`'s password and signs them out everywhere.
+/// Replaces `user`'s password and signs them out everywhere except the session using `keep`.
 pub fn set_password(
     conn: &mut Connection,
     user: i64,
     password_hash: &str,
+    keep: Option<&str>,
 ) -> rusqlite::Result<bool> {
     let tx = conn.transaction()?;
     let found = tx.execute(
         "UPDATE users SET password_hash = ?2 WHERE id = ?1",
         params![user, password_hash],
     )? > 0;
-    tx.execute("DELETE FROM sessions WHERE user_id = ?1", [user])?;
+    tx.execute(
+        "DELETE FROM sessions WHERE user_id = ?1 AND token_hash IS NOT ?2",
+        params![user, keep.map(token_hash)],
+    )?;
     tx.commit()?;
     Ok(found)
 }

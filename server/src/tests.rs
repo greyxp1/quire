@@ -22,8 +22,6 @@ use zip::{ZipWriter, write::SimpleFileOptions};
 
 use crate::{auth, books, db, http};
 
-const JOIN_CODE: &str = "open sesame";
-
 struct Test {
     dir: PathBuf,
     app: http::App,
@@ -44,7 +42,6 @@ impl Test {
             db: Mutex::new(db::open(&dir.join("data")).unwrap()),
             books_dir,
             tz: TimeZone::UTC,
-            join_code: JOIN_CODE.into(),
         });
         Self {
             dir,
@@ -53,17 +50,26 @@ impl Test {
         }
     }
 
-    /// Joins as `name` with the password `name` and returns the session token.
-    async fn register(&self, name: &str) -> String {
-        self.sign_in("/auth/register", name, name).await["token"]
+    /// Adds `name` unless they exist.
+    fn add(&self, name: &str, password: &str) {
+        let hash = auth::hash_password(password).unwrap();
+        auth::create_user(&books::lock(&self.app.db), name, &hash, false).unwrap();
+    }
+
+    /// Signs in as `name` with the password `name`, adding them if needed, and returns the token.
+    async fn session(&self, name: &str) -> String {
+        self.add(name, name);
+        self.sign_in(name, name).await["token"]
             .as_str()
             .unwrap()
             .to_owned()
     }
 
-    async fn sign_in(&self, path: &str, name: &str, password: &str) -> Value {
-        let body = json!({ "name": name, "password": password, "joinCode": JOIN_CODE });
-        let (status, _, bytes) = self.send(Method::POST, path, None, &[], Some(body)).await;
+    async fn sign_in(&self, name: &str, password: &str) -> Value {
+        let body = json!({ "name": name, "password": password });
+        let (status, _, bytes) = self
+            .send(Method::POST, "/auth/login", None, &[], Some(body))
+            .await;
         assert_eq!(
             status,
             StatusCode::OK,
@@ -175,7 +181,7 @@ fn day(started: &str, ended: &str, active_ms: i64, reading_ms: i64, words: i64) 
 #[tokio::test]
 async fn requires_a_valid_session() {
     let t = Test::new();
-    let token = t.register("alice").await;
+    let token = t.session("alice").await;
     for path in [
         "/me",
         "/books",
@@ -211,49 +217,9 @@ async fn requires_a_valid_session() {
 }
 
 #[tokio::test]
-async fn registers_and_signs_in_on_several_devices() {
+async fn signs_in_on_several_devices() {
     let t = Test::new();
-    let join = |name: &str, password: &str, code: &str| {
-        Some(json!({ "name": name, "password": password, "joinCode": code }))
-    };
-    assert_eq!(
-        t.status(
-            Method::POST,
-            "/auth/register",
-            None,
-            join("alice", "pw", "wrong")
-        )
-        .await,
-        StatusCode::FORBIDDEN
-    );
-    for (name, password) in [("  ", "pw"), ("alice", "")] {
-        assert_eq!(
-            t.status(
-                Method::POST,
-                "/auth/register",
-                None,
-                join(name, password, JOIN_CODE)
-            )
-            .await,
-            StatusCode::BAD_REQUEST
-        );
-    }
-    let alice = t.sign_in("/auth/register", "  Alice ", "secret").await;
-    assert_eq!(alice["name"], "Alice");
-    assert_eq!(alice["isAdmin"], true);
-    assert_eq!(
-        t.status(
-            Method::POST,
-            "/auth/register",
-            None,
-            join("alice", "other", JOIN_CODE)
-        )
-        .await,
-        StatusCode::CONFLICT
-    );
-    let bob = t.sign_in("/auth/register", "bob", "hunter2").await;
-    assert_eq!(bob["isAdmin"], false);
-
+    t.add("Alice", "secret");
     for (name, password) in [("alice", "wrong"), ("nobody", "secret")] {
         assert_eq!(
             t.status(
@@ -266,13 +232,26 @@ async fn registers_and_signs_in_on_several_devices() {
             StatusCode::UNAUTHORIZED
         );
     }
+    let alice = t.sign_in(" ALICE ", "secret").await;
+    assert_eq!(alice["name"], "Alice");
+    assert_eq!(alice["isAdmin"], true);
     let phone = alice["token"].as_str().unwrap();
-    let tablet = t.sign_in("/auth/login", "ALICE", "secret").await;
+    let tablet = t.sign_in("alice", "secret").await;
     let tablet = tablet["token"].as_str().unwrap();
     assert_ne!(phone, tablet);
     for token in [phone, tablet] {
         assert_eq!(t.json(Method::GET, "/me", token, None).await["id"], 1);
     }
+    assert_eq!(
+        t.status(
+            Method::POST,
+            "/auth/register",
+            Some(phone),
+            Some(json!({ "name": "bob", "password": "pw" }))
+        )
+        .await,
+        StatusCode::NOT_FOUND
+    );
 
     assert_eq!(
         t.status(Method::POST, "/auth/logout", Some(phone), None)
@@ -290,18 +269,76 @@ async fn registers_and_signs_in_on_several_devices() {
 }
 
 #[tokio::test]
+async fn changes_passwords() {
+    let t = Test::new();
+    let phone = t.session("alice").await;
+    let tablet = t.session("alice").await;
+    let change =
+        |current: &str, new: &str| Some(json!({ "currentPassword": current, "newPassword": new }));
+    assert_eq!(
+        t.status(Method::POST, "/auth/password", None, change("alice", "new"))
+            .await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        t.status(
+            Method::POST,
+            "/auth/password",
+            Some(&phone),
+            change("wrong", "new")
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        t.status(
+            Method::POST,
+            "/auth/password",
+            Some(&phone),
+            change("alice", "")
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        t.status(
+            Method::POST,
+            "/auth/password",
+            Some(&phone),
+            change("alice", "new")
+        )
+        .await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(t.json(Method::GET, "/me", &phone, None).await["id"], 1);
+    assert_eq!(
+        t.status(Method::GET, "/me", Some(&tablet), None).await,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        t.status(
+            Method::POST,
+            "/auth/login",
+            None,
+            Some(json!({ "name": "alice", "password": "alice" }))
+        )
+        .await,
+        StatusCode::UNAUTHORIZED
+    );
+    t.sign_in("alice", "new").await;
+}
+
+#[tokio::test]
 async fn admins_manage_users() {
     let t = Test::new();
-    let admin = t.register("admin").await;
-    let bob = t.register("bob").await;
-    let bob_tablet = t.sign_in("/auth/login", "bob", "bob").await["token"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let carol = t.register("carol").await;
+    let admin = t.session("admin").await;
+    let bob = t.session("bob").await;
+    let bob_tablet = t.session("bob").await;
 
+    let add = |name: &str, password: &str| Some(json!({ "name": name, "password": password }));
     for (method, uri, body) in [
         (Method::GET, "/admin/users", None),
+        (Method::POST, "/admin/users", add("carol", "carol")),
         (Method::DELETE, "/admin/users/3", None),
         (
             Method::POST,
@@ -314,6 +351,40 @@ async fn admins_manage_users() {
             StatusCode::FORBIDDEN
         );
     }
+    for (name, password, status) in [
+        ("  ", "pw", StatusCode::BAD_REQUEST),
+        ("carol", "", StatusCode::BAD_REQUEST),
+        ("BOB", "pw", StatusCode::CONFLICT),
+    ] {
+        assert_eq!(
+            t.status(
+                Method::POST,
+                "/admin/users",
+                Some(&admin),
+                add(name, password)
+            )
+            .await,
+            status
+        );
+    }
+    let (status, _, bytes) = t
+        .send(
+            Method::POST,
+            "/admin/users",
+            Some(&admin),
+            &[],
+            add(" carol ", "carol"),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let carol: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        (&carol["id"], &carol["name"], &carol["isAdmin"]),
+        (&json!(3), &json!("carol"), &json!(false))
+    );
+    assert!(carol["createdAt"].as_i64().unwrap() > 0);
+    let carol = t.session("carol").await;
+
     let users = t.json(Method::GET, "/admin/users", &admin, None).await["users"].clone();
     assert_eq!(
         users
@@ -356,7 +427,7 @@ async fn admins_manage_users() {
         .await,
         StatusCode::UNAUTHORIZED
     );
-    t.sign_in("/auth/login", "bob", "fresh").await;
+    t.sign_in("bob", "fresh").await;
 
     assert_eq!(
         t.status(Method::DELETE, "/admin/users/1", Some(&admin), None)
@@ -378,7 +449,38 @@ async fn admins_manage_users() {
         StatusCode::UNAUTHORIZED
     );
     // The name is free again.
-    t.register("carol").await;
+    assert_eq!(
+        t.status(
+            Method::POST,
+            "/admin/users",
+            Some(&admin),
+            add("carol", "pw")
+        )
+        .await,
+        StatusCode::CREATED
+    );
+}
+
+#[test]
+fn adds_users_from_the_command_line() {
+    let t = Test::new();
+    let dir = t.dir.join("cli");
+    let data_dir = ["--data-dir", dir.to_str().unwrap()];
+    let run = |args: &[&str], input: &str| {
+        let args = args.iter().chain(&data_dir).map(|a| a.to_string());
+        crate::run(args, input.as_bytes())
+    };
+    run(&["add-user", "alice", "--admin"], "pw\n").unwrap();
+    run(&["add-user", "bob"], "pw\n").unwrap();
+    assert!(run(&["add-user", "Bob"], "pw\n").is_err());
+    assert!(run(&["add-user", "carol"], "\n").is_err());
+    assert!(run(&["users", "--admin"], "").is_err());
+    let conn = db::open(&dir).unwrap();
+    let (alice, hash) = auth::find(&conn, "alice").unwrap().unwrap();
+    assert!(alice.is_admin && auth::verify_password("pw", &hash.unwrap()));
+    let (bob, _) = auth::find(&conn, "bob").unwrap().unwrap();
+    assert!(!bob.is_admin);
+    assert!(auth::find(&conn, "carol").unwrap().is_none());
 }
 
 #[test]
@@ -408,7 +510,7 @@ fn migrates_invite_tokens() {
     assert_eq!(position, 1);
 
     // Setting a password lets alice sign in, and an admin can be named from the command line.
-    auth::set_password(&mut conn, 4, &auth::hash_password("pw").unwrap()).unwrap();
+    auth::set_password(&mut conn, 4, &auth::hash_password("pw").unwrap(), None).unwrap();
     assert!(auth::make_admin(&conn, "alice").unwrap());
     let (alice, hash) = auth::find(&conn, "alice").unwrap().unwrap();
     assert!(alice.is_admin && auth::verify_password("pw", &hash.unwrap()));
@@ -416,25 +518,10 @@ fn migrates_invite_tokens() {
     db::open(&dir).unwrap();
 }
 
-#[test]
-fn creates_a_private_join_code() {
-    use std::os::unix::fs::PermissionsExt;
-    let t = Test::new();
-    let path = t.dir.join("codes/join-code");
-    let code = auth::join_code(&path).unwrap();
-    assert_eq!(code.len(), 8);
-    assert_eq!(
-        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    assert_eq!(auth::join_code(&path).unwrap(), code);
-    assert!(auth::same_secret(&code, &code) && !auth::same_secret(&code, "nope"));
-}
-
 #[tokio::test]
 async fn scans_books_and_rehashes_edits() {
     let t = Test::new();
-    let token = t.register("alice").await;
+    let token = t.session("alice").await;
     let path = t.book("shelf/a.epub");
     write_epub(&path, "First", b"cover one");
     write_epub(&t.book(".quire/hidden.epub"), "Hidden", b"x");
@@ -570,7 +657,7 @@ async fn scans_books_and_rehashes_edits() {
 #[tokio::test]
 async fn merges_state_idempotently() {
     let t = Test::new();
-    let token = t.register("alice").await;
+    let token = t.session("alice").await;
     write_epub(&t.book("a.epub"), "A", b"c");
     t.json(Method::GET, "/books", &token, None).await;
     let uri = format!("/books/{}/state", books::book_id("a.epub"));
@@ -653,9 +740,9 @@ async fn merges_state_idempotently() {
 #[tokio::test]
 async fn compares_readers() {
     let t = Test::new();
-    let alice = t.register("alice").await;
-    let bob = t.register("bob").await;
-    t.register("carol").await;
+    let alice = t.session("alice").await;
+    let bob = t.session("bob").await;
+    t.session("carol").await;
     write_epub(&t.book("a.epub"), "A", b"c");
     t.json(Method::GET, "/books", &alice, None).await;
     let id = books::book_id("a.epub");

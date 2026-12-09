@@ -31,16 +31,17 @@ data class ServerUser(val id: Long, val name: String, val isAdmin: Boolean)
 class ServerClient(url: String, private val token: String? = null) {
     private val base = url.trim().trimEnd('/')
 
-    /** Creates an account with the server's passcode and signs in. */
-    fun register(name: String, password: String, passcode: String): ServerAccount =
-        session(post("auth/register", JSONObject().put("name", name).put("password", password).put("joinCode", passcode)))
-
     fun login(name: String, password: String): ServerAccount =
         session(post("auth/login", JSONObject().put("name", name).put("password", password)))
 
     /** Ends this device's session. */
     fun logout() {
         post("auth/logout")
+    }
+
+    /** Also signs out this account's other devices. */
+    fun changePassword(currentPassword: String, newPassword: String) {
+        post("auth/password", JSONObject().put("currentPassword", currentPassword).put("newPassword", newPassword))
     }
 
     fun books(): List<ServerBook> = JSONObject(text("books")).getJSONArray("books").objects().map {
@@ -82,6 +83,10 @@ class ServerClient(url: String, private val token: String? = null) {
     /** Everyone with an account, which only admins may see. */
     fun users(): List<ServerUser> = JSONObject(text("admin/users")).getJSONArray("users").objects().map {
         ServerUser(it.getLong("id"), it.getString("name"), it.getBoolean("isAdmin"))
+    }
+
+    fun createUser(name: String, password: String) {
+        post("admin/users", JSONObject().put("name", name).put("password", password))
     }
 
     /** Sets [id]'s password and signs them out everywhere. */

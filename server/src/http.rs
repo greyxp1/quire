@@ -25,7 +25,6 @@ pub struct Inner {
     pub db: Mutex<Connection>,
     pub books_dir: PathBuf,
     pub tz: TimeZone,
-    pub join_code: String,
 }
 
 #[derive(Clone)]
@@ -95,7 +94,8 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route("/me", get(me))
         .route("/auth/logout", post(logout))
-        .route("/admin/users", get(users))
+        .route("/auth/password", post(change_password))
+        .route("/admin/users", get(users).post(add_user))
         .route("/admin/users/{id}", delete(delete_user))
         .route("/admin/users/{id}/reset-password", post(reset_password))
         .route("/books", get(list))
@@ -104,7 +104,6 @@ pub fn router(app: App) -> Router {
         .route("/books/{id}/state", get(get_state).put(put_state))
         .route("/books/{id}/stats", get(stats))
         .layer(middleware::from_fn_with_state(app.clone(), authenticate))
-        .route("/auth/register", post(register))
         .route("/auth/login", post(login))
         .with_state(app)
 }
@@ -139,12 +138,9 @@ async fn authenticate(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct Credentials {
     name: String,
     password: String,
-    #[serde(default)]
-    join_code: String,
 }
 
 #[derive(Deserialize)]
@@ -161,29 +157,6 @@ fn check_password(password: &str) -> Result<(), ApiError> {
         return Err(ApiError::BadRequest("Choose a password".into()));
     }
     Ok(())
-}
-
-async fn register(
-    State(app): State<App>,
-    Json(c): Json<Credentials>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    app.run(move |app| {
-        if !auth::same_secret(c.join_code.trim(), &app.join_code) {
-            return Err(ApiError::Forbidden("Wrong passcode"));
-        }
-        let name = c.name.trim();
-        if name.is_empty() {
-            return Err(ApiError::BadRequest("Choose a name".into()));
-        }
-        check_password(&c.password)?;
-        let hash = auth::hash_password(&c.password)?;
-        let conn = lock(&app.db);
-        let user = auth::create_user(&conn, name, &hash)?
-            .ok_or(ApiError::Conflict("That name is taken"))?;
-        let token = auth::create_session(&conn, user.id)?;
-        Ok(signed_in(user, token))
-    })
-    .await
 }
 
 async fn login(
@@ -261,12 +234,66 @@ async fn reset_password(
     let found = app
         .run(move |app| {
             let hash = auth::hash_password(&body.password)?;
-            Ok(auth::set_password(&mut lock(&app.db), id, &hash)?)
+            Ok(auth::set_password(&mut lock(&app.db), id, &hash, None)?)
         })
         .await?;
     if !found {
         return Err(ApiError::NotFound);
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn add_user(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Json(c): Json<Credentials>,
+) -> Result<(StatusCode, Json<auth::Account>), ApiError> {
+    require_admin(&user)?;
+    let name = c.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(ApiError::BadRequest("Choose a name".into()));
+    }
+    check_password(&c.password)?;
+    let account = app
+        .run(move |app| {
+            let hash = auth::hash_password(&c.password)?;
+            auth::create_user(&lock(&app.db), &name, &hash, false)?
+                .ok_or(ApiError::Conflict("That name is taken"))
+        })
+        .await?;
+    Ok((StatusCode::CREATED, Json(account)))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PasswordChange {
+    current_password: String,
+    new_password: String,
+}
+
+/// Signs the user out on their other devices, keeping this one signed in.
+async fn change_password(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    headers: HeaderMap,
+    Json(body): Json<PasswordChange>,
+) -> Result<StatusCode, ApiError> {
+    check_password(&body.new_password)?;
+    let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
+    app.run(move |app| {
+        let found = auth::find(&lock(&app.db), &user.name)?;
+        // Forbidden rather than Unauthorized, which would read as the session having ended.
+        if !found
+            .and_then(|(_, hash)| hash)
+            .is_some_and(|hash| auth::verify_password(&body.current_password, &hash))
+        {
+            return Err(ApiError::Forbidden("Wrong password"));
+        }
+        let hash = auth::hash_password(&body.new_password)?;
+        auth::set_password(&mut lock(&app.db), user.id, &hash, Some(&token))?;
+        Ok(())
+    })
+    .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

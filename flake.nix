@@ -119,7 +119,7 @@
           };
           users.groups = lib.mkIf (cfg.group == "quire") {quire = {};};
 
-          # The service UMask keeps the database and join code private to its user.
+          # The service UMask keeps the database private to its user.
           systemd.tmpfiles.rules =
             ["d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"]
             ++ lib.optional (cfg.booksDir == null) "d ${cfg.dataDir}/books 0700 ${cfg.user} ${cfg.group} -";

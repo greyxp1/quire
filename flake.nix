@@ -77,6 +77,7 @@
         ...
       }: let
         cfg = config.services.quire-server;
+        inHome = path: path != null && lib.hasPrefix "/home/" (toString path);
       in {
         options.services.quire-server = with lib; {
           enable = mkEnableOption "the Quire sync server";
@@ -96,7 +97,7 @@
           booksDir = mkOption {
             type = types.nullOr types.path;
             default = null;
-            description = "EPUB folder, read-only to the server. Defaults to the books folder in dataDir, which members of the group can add books to.";
+            description = "EPUB folder, read-only to the server. Defaults to the books folder in dataDir, which the service user can add books to.";
           };
           user = mkOption {
             type = types.str;
@@ -120,8 +121,8 @@
 
           # The service UMask keeps the database and join code private to its user.
           systemd.tmpfiles.rules =
-            ["d ${cfg.dataDir} 0750 ${cfg.user} ${cfg.group} -"]
-            ++ lib.optional (cfg.booksDir == null) "d ${cfg.dataDir}/books 2775 ${cfg.user} ${cfg.group} -";
+            ["d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"]
+            ++ lib.optional (cfg.booksDir == null) "d ${cfg.dataDir}/books 0700 ${cfg.user} ${cfg.group} -";
 
           systemd.services.quire-server = {
             description = "Quire sync server";
@@ -141,7 +142,10 @@
               UMask = "0077";
               ReadWritePaths = [cfg.dataDir];
               ProtectSystem = "strict";
-              ProtectHome = "read-only";
+              ProtectHome =
+                if inHome cfg.dataDir || inHome cfg.booksDir
+                then "read-only"
+                else true;
               PrivateTmp = true;
               PrivateDevices = true;
               ProtectProc = "invisible";

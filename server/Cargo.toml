@@ -1,0 +1,21 @@
+[package]
+name = "quire-server"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "json"] }
+getrandom = "0.4.4"
+jiff = { version = "1.1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo"] }
+quick-xml = "0.42.0"
+rusqlite = "0.43.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "fs"] }
+tokio-util = { version = "0.7.20", features = ["io"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros"] }
+tower = { version = "0.5.3", features = ["util"] }

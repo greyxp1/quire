@@ -5,6 +5,16 @@
 
   outputs = {nixpkgs, ...}: let
     system = "x86_64-linux";
+    quireServer = pkgs:
+      pkgs.rustPlatform.buildRustPackage {
+        pname = "quire-server";
+        version = "0.1.0";
+        src = ./server;
+        cargoLock.lockFile = ./server/Cargo.lock;
+        nativeBuildInputs = [pkgs.pkg-config];
+        buildInputs = [pkgs.sqlite];
+        meta.mainProgram = "quire-server";
+      };
     pkgs = import nixpkgs {
       inherit system;
       config = {
@@ -21,6 +31,8 @@
     sdk = "${android.androidsdk}/libexec/android-sdk";
   in {
     packages.${system} = {
+      quire-server = quireServer pkgs;
+
       # Regenerate app/src/main/assets/dictionary.db from this output after changing the builder.
       dictionary = pkgs.runCommand "dictionary.db" {nativeBuildInputs = [pkgs.kotlin pkgs.sqlite];} ''
         HOME=$TMPDIR kotlin ${./tools/dictionary.main.kts} ${pkgs.wordnet}/dict | sqlite3 -bail $out
@@ -42,11 +54,115 @@
         '';
     };
 
-    devShells.${system}.default = pkgs.mkShell {
-      packages = [pkgs.jdk21 pkgs.gradle_9 android.androidsdk];
-      ANDROID_HOME = sdk;
-      JAVA_HOME = pkgs.jdk21.home;
-      GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/${buildTools}/aapt2";
+    devShells.${system} = {
+      default = pkgs.mkShell {
+        packages = [pkgs.jdk21 pkgs.gradle_9 android.androidsdk];
+        ANDROID_HOME = sdk;
+        JAVA_HOME = pkgs.jdk21.home;
+        GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/${buildTools}/aapt2";
+      };
+
+      server = pkgs.mkShell {
+        inputsFrom = [(quireServer pkgs)];
+        packages = [pkgs.clippy pkgs.rustfmt];
+      };
+    };
+
+    nixosModules = rec {
+      default = quire-server;
+      quire-server = {
+        config,
+        lib,
+        pkgs,
+        ...
+      }: let
+        cfg = config.services.quire-server;
+      in {
+        options.services.quire-server = with lib; {
+          enable = mkEnableOption "the Quire sync server";
+          package = mkOption {
+            type = types.package;
+            default = quireServer pkgs;
+            defaultText = literalMD "built from this flake";
+          };
+          listenAddress = mkOption {
+            type = types.str;
+            default = "127.0.0.1:8080";
+          };
+          dataDir = mkOption {
+            type = types.path;
+            default = "/var/lib/quire";
+          };
+          booksDir = mkOption {
+            type = types.nullOr types.path;
+            default = null;
+            description = "EPUB folder, read-only to the server. Defaults to the books folder in dataDir.";
+          };
+          user = mkOption {
+            type = types.str;
+            default = "quire";
+          };
+          group = mkOption {
+            type = types.str;
+            default = "quire";
+          };
+        };
+
+        config = lib.mkIf cfg.enable {
+          users.users = lib.mkIf (cfg.user == "quire") {
+            quire = {
+              isSystemUser = true;
+              inherit (cfg) group;
+              home = cfg.dataDir;
+            };
+          };
+          users.groups = lib.mkIf (cfg.group == "quire") {quire = {};};
+
+          systemd.tmpfiles.rules = ["d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"];
+
+          systemd.services.quire-server = {
+            description = "Quire sync server";
+            wantedBy = ["multi-user.target"];
+            after = ["network.target"];
+            environment =
+              {
+                QUIRE_LISTEN = cfg.listenAddress;
+                QUIRE_DATA_DIR = cfg.dataDir;
+              }
+              // lib.optionalAttrs (cfg.booksDir != null) {QUIRE_BOOKS_DIR = cfg.booksDir;};
+            serviceConfig = {
+              ExecStart = "${lib.getExe cfg.package} serve";
+              User = cfg.user;
+              Group = cfg.group;
+              Restart = "on-failure";
+              UMask = "0077";
+              ReadWritePaths = [cfg.dataDir];
+              ProtectSystem = "strict";
+              ProtectHome = "read-only";
+              PrivateTmp = true;
+              PrivateDevices = true;
+              ProtectProc = "invisible";
+              ProcSubset = "pid";
+              ProtectClock = true;
+              ProtectHostname = true;
+              ProtectKernelLogs = true;
+              ProtectKernelModules = true;
+              ProtectKernelTunables = true;
+              ProtectControlGroups = true;
+              NoNewPrivileges = true;
+              CapabilityBoundingSet = "";
+              RestrictAddressFamilies = ["AF_INET" "AF_INET6" "AF_UNIX"];
+              RestrictNamespaces = true;
+              RestrictRealtime = true;
+              RestrictSUIDSGID = true;
+              LockPersonality = true;
+              MemoryDenyWriteExecute = true;
+              SystemCallArchitectures = "native";
+              SystemCallFilter = ["@system-service" "~@privileged"];
+            };
+          };
+        };
+      };
     };
   };
 }

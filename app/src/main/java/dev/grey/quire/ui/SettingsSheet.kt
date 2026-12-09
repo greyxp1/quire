@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -15,7 +14,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -27,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import dev.grey.quire.data.ReaderSettings
 import dev.grey.quire.data.SettingsStore
-import dev.grey.quire.data.StatusItem
 import dev.grey.quire.data.ThemePreset
 import dev.grey.quire.data.parseHex
 import kotlin.math.roundToInt
@@ -68,23 +65,6 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(false to "Left", true to "Justified").forEach { (justify, label) ->
                     FilterChip(selected = settings.justify == justify, onClick = { update(settings.copy(justify = justify)) }, label = { Text(label) })
-                }
-            }
-
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Status bar", Modifier.weight(1f))
-                Switch(settings.statusBar, { update(settings.copy(statusBar = it)) })
-            }
-            if (settings.statusBar) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatusItem.entries.forEach { item ->
-                        val selected = item in settings.statusItems
-                        FilterChip(
-                            selected = selected,
-                            onClick = { update(settings.copy(statusItems = if (selected) settings.statusItems - item else settings.statusItems + item)) },
-                            label = { Text(item.label) },
-                        )
-                    }
                 }
             }
         }

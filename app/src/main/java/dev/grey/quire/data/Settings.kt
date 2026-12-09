@@ -13,12 +13,6 @@ enum class ThemePreset(val background: Color, val text: Color) {
     Light(Color.White, Color(0xFF1A1A1A)),
 }
 
-enum class StatusItem(val label: String) {
-    Progress("Progress"),
-    ChapterTime("Chapter time"),
-    BookTime("Book time"),
-}
-
 data class ReaderSettings(
     val theme: ThemePreset = ThemePreset.Black,
     val customBackground: String = "",
@@ -28,8 +22,6 @@ data class ReaderSettings(
     val margin: Float = 45f,
     val paragraphSpacing: Float = 24f,
     val justify: Boolean = false,
-    val statusBar: Boolean = false,
-    val statusItems: Set<StatusItem> = setOf(StatusItem.Progress, StatusItem.ChapterTime),
 ) {
     val background get() = parseHex(customBackground) ?: theme.background
     val text get() = parseHex(customText) ?: theme.text
@@ -65,8 +57,6 @@ class SettingsStore(private val context: Context) {
             margin = getFloat("margin", d.margin),
             paragraphSpacing = getFloat("paragraph_spacing", d.paragraphSpacing),
             justify = getBoolean("justify", d.justify),
-            statusBar = getBoolean("status_bar", d.statusBar),
-            statusItems = getStringSet("status_items", null)?.let { names -> StatusItem.entries.filter { it.name in names }.toSet() } ?: d.statusItems,
         )
     })
     val settings = _settings.asStateFlow()
@@ -82,8 +72,6 @@ class SettingsStore(private val context: Context) {
             putFloat("margin", s.margin)
             putFloat("paragraph_spacing", s.paragraphSpacing)
             putBoolean("justify", s.justify)
-            putBoolean("status_bar", s.statusBar)
-            putStringSet("status_items", s.statusItems.mapTo(mutableSetOf()) { it.name })
         }
     }
 }

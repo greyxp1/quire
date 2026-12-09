@@ -98,7 +98,6 @@ import coil3.compose.AsyncImage
 import dev.grey.quire.EpubImage
 import dev.grey.quire.QuireApp
 import dev.grey.quire.data.ReaderSettings
-import dev.grey.quire.data.StatusItem
 import dev.grey.quire.data.TocEntry
 import dev.grey.quire.epub.LINK_TAG
 import dev.grey.quire.epub.ReaderBlock
@@ -151,7 +150,6 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         derivedStateOf { listState.layoutInfo.visibleItemsInfo.firstOrNull()?.let { Position(it.chapter, it.block, -it.offset) } }
     }
     val current = position ?: controller.initial
-    val percent = (controller.progress(current) * 100).toInt()
     val wpm = controller.wpm
     val chapterLeft = controller.chapterWordsLeft(current)?.let { formatMinutes(minutesLeft(it, wpm)) }
     val bookLeft = controller.bookWordsLeft(current)?.let { formatMinutes(minutesLeft(it, wpm)) }
@@ -196,10 +194,9 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         }
     }
 
-    val fg = settings.text
     val style = remember(settings) {
         TextStyle(
-            color = fg,
+            color = settings.text,
             fontFamily = Libron,
             fontSize = settings.fontSize.sp,
             lineHeight = (settings.fontSize * settings.lineHeight).sp,
@@ -215,7 +212,6 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         createFontFamilyResolver(context.createConfigurationContext(config))
     }
     val bars = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).asPaddingValues()
-    val statusHeight = if (settings.statusBar) 28.dp else 0.dp
 
     Box(
         Modifier.fillMaxSize().background(settings.background).pointerInput(controller) {
@@ -231,7 +227,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                 // Padding outside the list clips scrolling text to a band clear of the hidden bars and camera cutout.
                 modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { overlay = !overlay } }.padding(
                     top = bars.calculateTopPadding() + 32.dp,
-                    bottom = bars.calculateBottomPadding() + statusHeight + 45.dp,
+                    bottom = bars.calculateBottomPadding() + 45.dp,
                 ),
                 contentPadding = PaddingValues(horizontal = settings.margin.dp),
             ) {
@@ -254,27 +250,6 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                             onLongPress = { text, offset -> wordAt(text, offset, chapter.index, i)?.let { selection = it } },
                         )
                     }
-                }
-            }
-        }
-
-        if (settings.statusBar && !overlay) {
-            Row(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(settings.background)
-                    .padding(bottom = bars.calculateBottomPadding())
-                    .padding(horizontal = settings.margin.dp).height(statusHeight),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val small = MaterialTheme.typography.labelSmall.copy(color = fg.faded)
-                Text(controller.chapterTitle(current.chapter), Modifier.weight(1f), style = small, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                for (item in StatusItem.entries) {
-                    if (item !in settings.statusItems) continue
-                    val text = when (item) {
-                        StatusItem.Progress -> "$percent%"
-                        StatusItem.ChapterTime -> chapterLeft?.let { "$it left in chapter" }
-                        StatusItem.BookTime -> bookLeft?.let { "$it left in book" }
-                    } ?: continue
-                    Text(text, Modifier.padding(start = 16.dp), style = small, maxLines = 1)
                 }
             }
         }

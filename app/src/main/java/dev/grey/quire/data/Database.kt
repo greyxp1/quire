@@ -178,6 +178,14 @@ interface BookDao {
     @Query("DELETE FROM toc WHERE bookId = :bookId")
     suspend fun deleteToc(bookId: Long)
 
+    /** Saves [placeholder] without chapters or contents, for a server book whose EPUB was removed. */
+    @Transaction
+    suspend fun clearContent(placeholder: Book) {
+        deleteToc(placeholder.id)
+        deleteChapters(placeholder.id)
+        update(placeholder)
+    }
+
     @Transaction
     suspend fun delete(bookId: Long) {
         deleteToc(bookId)

@@ -133,6 +133,13 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         deleteFiles(book)
     }
 
+    /** Deletes a downloaded server book's EPUB so it shows as a placeholder again, keeping its cover and reading state. */
+    suspend fun removeDownload(book: Book) = withContext(Dispatchers.IO) {
+        val current = dao.book(book.id)?.takeIf { it.serverId != null && !it.isRemote } ?: return@withContext
+        dao.clearContent(current.copy(fileName = "${current.serverId}.epub", chapterCount = 0, totalWords = null, serverHash = null))
+        bookFile(current).delete()
+    }
+
     private fun deleteFiles(book: Book) {
         bookFile(book).delete()
         coverFile(book)?.delete()
@@ -331,7 +338,10 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
                         ),
                     )
                     book.isRemote -> if (book.serverCoverHash != entry.coverHash) {
-                        dao.update(book.copy(coverFile = fetchCover(client, entry), serverCoverHash = entry.coverHash))
+                        val cover = fetchCover(client, entry)
+                        dao.update(book.copy(coverFile = cover, serverCoverHash = entry.coverHash))
+                        // A removed download keeps the cover from its EPUB until the server cover changes.
+                        if (book.coverFile != cover) coverFile(book)?.delete()
                     }
                     else -> {
                         if (book.serverHash != entry.epubHash && entry.epubHash !in failedDownloads) {

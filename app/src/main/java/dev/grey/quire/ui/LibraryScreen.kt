@@ -137,7 +137,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                                 }
                             }
                         }
-                        BookCover(book, repo, Modifier.combinedClickable(onClick = open, onLongClick = { menuFor = book }))
+                        BookCover(book, repo, Modifier.combinedClickable(onClick = open, onLongClick = { menuFor = book }.takeUnless { book.isRemote }))
                         if (book.isRemote) {
                             Box(
                                 Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp)
@@ -152,8 +152,15 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                             }
                         }
                         DropdownMenu(expanded = menuFor?.id == book.id, onDismissRequest = { menuFor = null }) {
-                            DropdownMenuItem(text = { Text("Rename") }, onClick = { renaming = book; menuFor = null })
-                            DropdownMenuItem(text = { Text("Delete") }, onClick = { deleting = book; menuFor = null })
+                            if (book.serverId != null) {
+                                DropdownMenuItem(text = { Text("Remove download") }, onClick = {
+                                    scope.launch { repo.removeDownload(book) }
+                                    menuFor = null
+                                })
+                            } else {
+                                DropdownMenuItem(text = { Text("Rename") }, onClick = { renaming = book; menuFor = null })
+                                DropdownMenuItem(text = { Text("Delete") }, onClick = { deleting = book; menuFor = null })
+                            }
                         }
                     }
                 }

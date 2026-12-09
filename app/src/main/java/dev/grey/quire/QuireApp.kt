@@ -23,6 +23,7 @@ import coil3.key.Keyer
 import dev.grey.quire.data.BookRepository
 import dev.grey.quire.data.MIGRATION_1_2
 import dev.grey.quire.data.MIGRATION_2_3
+import dev.grey.quire.data.MIGRATION_3_4
 import dev.grey.quire.data.QuireDatabase
 import dev.grey.quire.data.SettingsStore
 import dev.grey.quire.dictionary.openDictionary
@@ -40,7 +41,7 @@ class QuireApp : Application(), SingletonImageLoader.Factory {
     /** Outlives screens so imports and position saves on exit still complete. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database by lazy {
-        Room.databaseBuilder(this, QuireDatabase::class.java, "quire.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+        Room.databaseBuilder(this, QuireDatabase::class.java, "quire.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4).build()
     }
     val settings by lazy { SettingsStore(this) }
     val books by lazy { BookRepository(this, database.dao(), settings, scope) }

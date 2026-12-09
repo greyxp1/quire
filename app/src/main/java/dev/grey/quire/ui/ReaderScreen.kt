@@ -319,7 +319,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     if (showSettings) SettingsSheet(app.settings, settings, onDismiss = { showSettings = false })
 
     if (showStats) {
-        StatsSheet(bookId, app.books.dao, BookOutlook(bookLeft, chapterLeft, wpm, controller.totalWords)) {
+        StatsSheet(bookId, app.books, BookOutlook(bookLeft, chapterLeft, wpm, controller.totalWords)) {
             showStats = false
         }
     }

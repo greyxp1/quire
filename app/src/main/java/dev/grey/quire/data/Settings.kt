@@ -34,6 +34,9 @@ fun parseHex(value: String): Color? {
     return Color(if (hex.length == 6) argb or 0xFF000000 else argb)
 }
 
+/** [user] is the name the server knows the token by, cached from the last successful connect. */
+data class ServerAccount(val url: String, val token: String, val user: String)
+
 class SettingsStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -44,6 +47,28 @@ class SettingsStore(private val context: Context) {
 
     fun setFolders(change: (Set<String>) -> Set<String>) = synchronized(this) {
         _folders.value = change(_folders.value).also { prefs.edit { putStringSet("watched_folders", it) } }
+    }
+
+    private val _server = MutableStateFlow(
+        prefs.getString("server_url", null)?.let { ServerAccount(it, prefs.getString("server_token", null).orEmpty(), prefs.getString("server_user", null).orEmpty()) },
+    )
+
+    /** The connected Quire server, or null. */
+    val server = _server.asStateFlow()
+
+    fun setServer(account: ServerAccount?) {
+        _server.value = account
+        prefs.edit {
+            if (account == null) {
+                remove("server_url")
+                remove("server_token")
+                remove("server_user")
+            } else {
+                putString("server_url", account.url)
+                putString("server_token", account.token)
+                putString("server_user", account.user)
+            }
+        }
     }
 
     private val _settings = MutableStateFlow(with(prefs) {

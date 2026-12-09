@@ -17,7 +17,11 @@ import androidx.room.Upsert
 import androidx.room.migration.Migration
 import kotlinx.coroutines.flow.Flow
 
-/** [sourceUri] is the watched-folder document this book was imported from, or null for single imports. */
+/**
+ * [sourceUri] is the watched-folder document this book was imported from. [serverId] marks a book from the
+ * Quire server, whose downloaded EPUB has hash [serverHash] and whose undownloaded placeholder shows the
+ * server cover with hash [serverCoverHash].
+ */
 @Entity(tableName = "books", indices = [Index("sourceUri")])
 data class Book(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -36,7 +40,13 @@ data class Book(
     val sourceUri: String? = null,
     @ColumnInfo(defaultValue = "0") val sourceModifiedAt: Long = 0,
     @ColumnInfo(defaultValue = "0") val sourceSize: Long = 0,
+    val serverId: String? = null,
+    val serverHash: String? = null,
+    val serverCoverHash: String? = null,
 )
+
+/** A server book that is only a cover in the library until it is downloaded. */
+val Book.isRemote get() = serverId != null && serverHash == null
 
 /** One spine item. [byteSize] is the uncompressed entry size and estimates length until [wordCount] is indexed. */
 @Entity(tableName = "chapters", primaryKeys = ["bookId", "chapterIndex"])
@@ -105,7 +115,10 @@ interface BookDao {
     @Query("SELECT COALESCE(SUM(byteSize), 0) FROM chapters WHERE bookId = :bookId")
     suspend fun bookBytes(bookId: Long): Long
 
-    @Query("SELECT id FROM books WHERE totalWords IS NULL")
+    @Query("SELECT * FROM books WHERE serverId IS NOT NULL")
+    suspend fun serverBooks(): List<Book>
+
+    @Query("SELECT id FROM books WHERE totalWords IS NULL AND (serverId IS NULL OR serverHash IS NOT NULL)")
     suspend fun unindexedBooks(): List<Long>
 
     @Insert
@@ -207,7 +220,7 @@ interface BookDao {
     fun totals(bookId: Long?): Flow<ReadingTotals>
 }
 
-@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 3, exportSchema = false)
+@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 4, exportSchema = false)
 abstract class QuireDatabase : RoomDatabase() {
     abstract fun dao(): BookDao
 }
@@ -227,4 +240,10 @@ val MIGRATION_2_3 = Migration(2, 3) { db ->
     db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceModifiedAt` INTEGER NOT NULL DEFAULT 0")
     db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceSize` INTEGER NOT NULL DEFAULT 0")
     db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_sourceUri` ON `books` (`sourceUri`)")
+}
+
+val MIGRATION_3_4 = Migration(3, 4) { db ->
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `serverId` TEXT")
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `serverHash` TEXT")
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `serverCoverHash` TEXT")
 }

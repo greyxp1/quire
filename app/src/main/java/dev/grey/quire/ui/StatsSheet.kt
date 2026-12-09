@@ -16,15 +16,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.grey.quire.data.BookDao
+import dev.grey.quire.data.BookRepository
 import dev.grey.quire.data.ReadingTotals
+import dev.grey.quire.data.ServerReader
 import dev.grey.quire.stats.formatMinutes
 import dev.grey.quire.stats.readingDay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -41,8 +44,11 @@ data class BookOutlook(val bookLeft: String?, val chapterLeft: String?, val wpm:
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
 @Composable
-fun StatsSheet(bookId: Long, dao: BookDao, outlook: BookOutlook, onDismiss: () -> Unit) {
+fun StatsSheet(bookId: Long, repo: BookRepository, outlook: BookOutlook, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val dao = repo.dao
+    // Comparing needs someone else, so a lone reader adds nothing to the sections above.
+    val readers by produceState<List<ServerReader>?>(null, bookId) { value = repo.readers(bookId)?.takeIf { it.size > 1 } }
     val numbers = remember { NumberFormat.getIntegerInstance() }
     val empty = ReadingTotals(0, 0, 0, 0)
     val book by remember(bookId) { dao.totals(bookId) }.collectAsStateWithLifecycle(empty)
@@ -66,6 +72,20 @@ fun StatsSheet(bookId: Long, dao: BookDao, outlook: BookOutlook, onDismiss: () -
             item {
                 val total = outlook.totalWords?.let { " of ${numbers.format(it.roundToInt())}" }.orEmpty()
                 Stat("Words read", numbers.format(book.wordsRead) + total)
+            }
+
+            readers?.let { list ->
+                item { Heading("Readers") }
+                items(list) { r ->
+                    val small = MaterialTheme.typography.bodyMedium
+                    Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text(r.name, Modifier.weight(1f), style = small, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(r.progress?.let { "${(it * 100).roundToInt()}%" }.orEmpty(), Modifier.width(48.dp), style = small, color = muted, textAlign = TextAlign.End)
+                        Text(r.chapterIndex?.let { "Ch. ${it + 1}" }.orEmpty(), Modifier.width(64.dp), style = small, color = muted, textAlign = TextAlign.End)
+                        Text(r.wpm?.let { "${it.roundToInt()} wpm" }.orEmpty(), Modifier.width(72.dp), style = small, color = muted, textAlign = TextAlign.End)
+                        Text(formatMinutes(r.activeMs / 60_000.0), Modifier.width(80.dp), style = small, color = muted, textAlign = TextAlign.End)
+                    }
+                }
             }
 
             item { Heading("All books") }

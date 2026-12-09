@@ -14,14 +14,18 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import java.io.File
+import java.net.MalformedURLException
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
@@ -53,6 +57,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     // Broken files are skipped until they change instead of being copied on every sync.
     private val failed = HashSet<SourceFile>()
+    private val failedDownloads = HashSet<String>()
 
     // Sidecars already merged, by document URI and last modified time.
     private val mergedSidecars = HashMap<String, Long>()
@@ -66,28 +71,33 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     /** True while a folder sync is importing or updating books. */
     val syncing = _syncing.asStateFlow()
 
+    private val _downloading = MutableStateFlow(emptySet<Long>())
+
+    /** Undownloaded server books being downloaded. */
+    val downloading = _downloading.asStateFlow()
+
     val books = dao.books()
     val folders = settings.folders
+    val server = settings.server
 
     fun bookFile(book: Book) = File(booksDir, book.fileName)
 
     fun coverFile(book: Book) = book.coverFile?.let { File(coversDir, it) }
 
     /**
-     * Copies the EPUB into app storage, since ZipFile needs random access, and reads its package metadata
-     * without touching chapter content. The copy is removed if parsing or [store] fails.
+     * Has [copy] write the EPUB into app storage, since ZipFile needs random access, and reads its package
+     * metadata without touching chapter content. The copy is removed if parsing or [store] fails.
      */
     private suspend fun <T> copyAndParse(
-        uri: Uri,
         name: String,
+        copy: (File) -> Unit,
         store: suspend (Book, List<Chapter>, List<TocEntry>) -> T,
     ): T = withContext(Dispatchers.IO) {
         val fileName = "${UUID.randomUUID()}.epub"
         val file = File(booksDir, fileName)
         val coverFile = File(coversDir, fileName.substringBeforeLast('.'))
         try {
-            context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use(input::copyTo) }
-                ?: error("Could not open the file")
+            copy(file)
             ZipFile(file).use { zip ->
                 val pkg = readPackage(zip)
                 require(pkg.spine.isNotEmpty()) { "This EPUB has no readable chapters" }
@@ -174,6 +184,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
                 val start = syncRequests.get()
                 try {
                     syncFolders()
+                    syncServer()
                 } finally {
                     _syncing.value = false
                 }
@@ -211,17 +222,138 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             val book = books[file.uri] ?: continue
             runCatching {
                 val json = context.contentResolver.openInputStream(Uri.parse(sidecar.uri))!!.use { it.reader().readText() }
-                val remote = parseSidecar(json) ?: return@runCatching
-                adoptedPosition(book, remote.position)?.let {
-                    dao.savePosition(book.id, it.chapterIndex, it.blockIndex, it.offset, it.progress, it.updatedAt)
-                }
-                sessionWrites.withLock {
-                    val merge = mergeDays(dao.allSessions(book.id), remote.days)
-                    dao.apply(merge.copy(upserts = merge.upserts.map { it.copy(bookId = book.id) }))
-                }
+                parseSidecar(json)?.let { mergeState(book, it) }
                 mergedSidecars[sidecar.uri] = sidecar.modifiedAt
             }
         }
+    }
+
+    /** Adopts [remote]'s position when it is newer and each reading day's largest counts. */
+    private suspend fun mergeState(book: Book, remote: Sidecar) {
+        adoptedPosition(book, remote.position)?.let {
+            dao.savePosition(book.id, it.chapterIndex, it.blockIndex, it.offset, it.progress, it.updatedAt)
+        }
+        sessionWrites.withLock {
+            val merge = mergeDays(dao.allSessions(book.id), remote.days)
+            dao.apply(merge.copy(upserts = merge.upserts.map { it.copy(bookId = book.id) }))
+        }
+    }
+
+    private fun client() = settings.server.value?.let { ServerClient(it.url, it.token) }
+
+    /** Checks [url] and [token] with the server and syncs once they work, or returns why they do not. */
+    suspend fun connect(url: String, token: String): String? = withContext(Dispatchers.IO) {
+        val account = ServerAccount(url.trim().trimEnd('/'), token.trim(), "")
+        val user = try {
+            ServerClient(account.url, account.token).me()
+        } catch (e: ServerException) {
+            return@withContext if (e.code == 401) "Wrong token" else "No Quire server at this address"
+        } catch (_: MalformedURLException) {
+            return@withContext "Invalid address"
+        } catch (_: JSONException) {
+            return@withContext "No Quire server at this address"
+        } catch (_: Exception) {
+            return@withContext "Could not reach the server"
+        }
+        settings.setServer(account.copy(user = user))
+        scope.launch { sync() }
+        null
+    }
+
+    /** Forgets the server and its undownloaded books. Downloaded ones stay readable offline. */
+    suspend fun disconnect() = withContext(Dispatchers.IO) {
+        settings.setServer(null)
+        dao.serverBooks().filter { it.isRemote }.forEach { delete(it) }
+    }
+
+    private suspend fun syncServer() {
+        val client = client() ?: return
+        val entries = runCatching { client.books() }.getOrElse { return }
+        val books = dao.serverBooks().associateBy { it.serverId }
+        val found = entries.mapTo(HashSet()) { it.id }
+        books.values.filter { it.isRemote && it.serverId !in found }.forEach { delete(it) }
+        for (entry in entries) {
+            val book = books[entry.id]
+            runCatching {
+                when {
+                    book == null -> dao.insert(
+                        Book(
+                            title = entry.title ?: entry.filename.substringBeforeLast('.'),
+                            author = entry.author,
+                            fileName = "${entry.id}.epub",
+                            coverFile = fetchCover(client, entry),
+                            chapterCount = 0,
+                            addedAt = entry.updatedAt,
+                            serverId = entry.id,
+                            serverCoverHash = entry.coverHash,
+                        ),
+                    )
+                    book.isRemote -> if (book.serverCoverHash != entry.coverHash) {
+                        dao.update(book.copy(coverFile = fetchCover(client, entry), serverCoverHash = entry.coverHash))
+                    }
+                    else -> {
+                        if (book.serverHash != entry.epubHash && entry.epubHash !in failedDownloads) {
+                            _syncing.value = true
+                            runCatching { fetch(client, book) }.onFailure { failedDownloads += entry.epubHash }
+                        }
+                        // Sending first lets the server's reply carry every device's state in one request.
+                        val current = dao.book(book.id) ?: return@runCatching
+                        val json = sidecarOf(current, sessionWrites.withLock { dao.allSessions(book.id) }).toJson()
+                        client.putState(entry.id, json)?.let { mergeState(current, it) }
+                    }
+                }
+            }
+        }
+    }
+
+    /** Downloads the server cover of an undownloaded book, named after the book so updates replace it. */
+    private fun fetchCover(client: ServerClient, entry: ServerBook): String? {
+        val file = File(coversDir, "server-${entry.id}")
+        if (entry.coverHash == null) {
+            file.delete()
+            return null
+        }
+        client.cover(entry.id, file)
+        return file.name
+    }
+
+    /** Replaces [book]'s content with the server's current EPUB, keeping its reading state. */
+    private suspend fun fetch(client: ServerClient, book: Book) {
+        var hash = ""
+        copyAndParse("${book.title}.epub", { hash = client.download(book.serverId!!, it) }) { fresh, chapters, toc ->
+            val old = dao.replaceBook(book.id, fresh.copy(serverId = book.serverId, serverHash = hash, serverCoverHash = book.serverCoverHash), chapters, toc)
+                ?: error("Book was deleted")
+            deleteFiles(old)
+        }
+        index(book.id)
+    }
+
+    /** Downloads an undownloaded server book and adopts its server state. It continues if the caller leaves. */
+    suspend fun download(book: Book): Result<Unit> = runCatching {
+        scope.async {
+            val client = client() ?: error("Not connected")
+            _downloading.update { it + book.id }
+            try {
+                fetch(client, book)
+                runCatching { client.state(book.serverId!!)?.let { mergeState(dao.book(book.id)!!, it) } }
+            } finally {
+                _downloading.update { it - book.id }
+            }
+        }.await()
+    }
+
+    /** Sends [bookId]'s position and reading days to the server, ignoring failures so offline reading never notices. */
+    suspend fun pushState(bookId: Long) = withContext(Dispatchers.IO) {
+        val book = dao.book(bookId)?.takeUnless { it.serverId == null || it.isRemote } ?: return@withContext
+        val client = client() ?: return@withContext
+        val json = sidecarOf(book, sessionWrites.withLock { dao.allSessions(bookId) }).toJson()
+        runCatching { client.putState(book.serverId!!, json) }
+    }
+
+    /** Everyone's reading of [bookId] when it comes from a reachable server. */
+    suspend fun readers(bookId: Long): List<ServerReader>? = withContext(Dispatchers.IO) {
+        val id = dao.book(bookId)?.serverId ?: return@withContext null
+        runCatching { client()?.readers(id) }.getOrNull()
     }
 
     /**
@@ -259,7 +391,11 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     /** Imports [file] as a new book, or replaces [existing]'s content when the file changed. */
     private suspend fun importSource(file: SourceFile, existing: Book?) {
-        val id = copyAndParse(Uri.parse(file.uri), file.path.substringAfterLast('/')) { book, chapters, toc ->
+        val copy: (File) -> Unit = { to ->
+            context.contentResolver.openInputStream(Uri.parse(file.uri))?.use { input -> to.outputStream().use(input::copyTo) }
+                ?: error("Could not open the file")
+        }
+        val id = copyAndParse(file.path.substringAfterLast('/'), copy) { book, chapters, toc ->
             val fresh = book.copy(sourceUri = file.uri, sourceModifiedAt = file.modifiedAt, sourceSize = file.size)
             if (existing == null) {
                 dao.insertBook(fresh, chapters, toc)

@@ -311,7 +311,7 @@ class ReaderController(
         tracker.resume(now, words)
     }
 
-    /** Saves [position] and the reading day, then mirrors both to the book's sidecar. */
+    /** Saves [position] and the reading day, then mirrors both to the book's sidecar or server. */
     fun pauseReading(position: Position?) {
         val saved = position?.let(::save)
         tracker.pause(now())
@@ -320,6 +320,7 @@ class ReaderController(
         saveScope.launch {
             listOfNotNull(saved, flushed).joinAll()
             repo.writeSidecar(bookId)
+            repo.pushState(bookId)
         }
     }
 

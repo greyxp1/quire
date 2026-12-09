@@ -41,7 +41,7 @@ import kotlin.math.roundToInt
 @Composable
 fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val update = { s: ReaderSettings -> scope.launch { store.update(s) }; Unit }
+    val update = store::update
     var fonts by remember { mutableStateOf(store.customFonts()) }
     val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {

@@ -168,7 +168,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     private suspend fun syncFolders() {
         val sourced = dao.sourcedBooks()
-        for (folder in settings.folders.first()) {
+        for (folder in settings.folders.value) {
             val tree = Uri.parse(folder)
             val prefix = "$folder/document/"
             val plan = planSync(scan(tree), sourced.filter { it.sourceUri!!.startsWith(prefix) })

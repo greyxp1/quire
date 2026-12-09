@@ -77,16 +77,15 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val app = application as QuireApp
         setContent {
-            val settings by app.settings.settings.collectAsStateWithLifecycle(null)
-            val current = settings ?: return@setContent
-            QuireTheme(current) {
+            val settings by app.settings.settings.collectAsStateWithLifecycle()
+            QuireTheme(settings) {
                 var openBook by rememberSaveable { mutableStateOf<Long?>(null) }
                 val bookId = openBook
                 if (bookId == null) {
                     LibraryScreen(app.books, onOpen = { openBook = it })
                 } else {
                     BackHandler { openBook = null }
-                    ReaderScreen(bookId, app, current, onClose = { openBook = null })
+                    ReaderScreen(bookId, app, settings, onClose = { openBook = null })
                 }
             }
         }

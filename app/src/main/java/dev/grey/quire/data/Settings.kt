@@ -4,15 +4,10 @@ import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
 import androidx.compose.ui.graphics.Color
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
-import androidx.datastore.preferences.core.booleanPreferencesKey
-import androidx.datastore.preferences.core.edit
-import androidx.datastore.preferences.core.floatPreferencesKey
-import androidx.datastore.preferences.core.stringPreferencesKey
-import androidx.datastore.preferences.core.stringSetPreferencesKey
-import androidx.datastore.preferences.preferencesDataStoreFile
+import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -62,61 +57,50 @@ fun parseHex(value: String): Color? {
 }
 
 class SettingsStore(private val context: Context) {
-    private val store = PreferenceDataStoreFactory.create { context.preferencesDataStoreFile("settings") }
+    private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     val fontsDir = File(context.filesDir, "fonts").apply { mkdirs() }
 
-    private object Keys {
-        val theme = stringPreferencesKey("theme")
-        val customBackground = stringPreferencesKey("custom_background")
-        val customText = stringPreferencesKey("custom_text")
-        val font = stringPreferencesKey("font")
-        val fontSize = floatPreferencesKey("font_size")
-        val lineHeight = floatPreferencesKey("line_height")
-        val margin = floatPreferencesKey("margin")
-        val paragraphSpacing = floatPreferencesKey("paragraph_spacing")
-        val justify = booleanPreferencesKey("justify")
-        val statusBar = booleanPreferencesKey("status_bar")
-        val statusItems = stringSetPreferencesKey("status_items")
-        val folders = stringSetPreferencesKey("watched_folders")
-    }
+    private val _folders = MutableStateFlow(prefs.getStringSet("watched_folders", null).orEmpty().toSet())
 
     /** Tree URIs of watched book folders. */
-    val folders = store.data.map { it[Keys.folders].orEmpty() }
+    val folders = _folders.asStateFlow()
 
-    suspend fun setFolders(update: (Set<String>) -> Set<String>) {
-        store.edit { it[Keys.folders] = update(it[Keys.folders].orEmpty()) }
+    fun setFolders(change: (Set<String>) -> Set<String>) = synchronized(this) {
+        _folders.value = change(_folders.value).also { prefs.edit { putStringSet("watched_folders", it) } }
     }
 
-    val settings = store.data.map { p ->
+    private val _settings = MutableStateFlow(with(prefs) {
         val d = ReaderSettings()
         ReaderSettings(
-            theme = ThemePreset.entries.firstOrNull { it.name == p[Keys.theme] } ?: d.theme,
-            customBackground = p[Keys.customBackground] ?: d.customBackground,
-            customText = p[Keys.customText] ?: d.customText,
-            font = p[Keys.font]?.takeIf { BuiltInFont.entries.any { f -> f.key == it } || File(fontsDir, it).exists() } ?: d.font,
-            fontSize = p[Keys.fontSize] ?: d.fontSize,
-            lineHeight = p[Keys.lineHeight] ?: d.lineHeight,
-            margin = p[Keys.margin] ?: d.margin,
-            paragraphSpacing = p[Keys.paragraphSpacing] ?: d.paragraphSpacing,
-            justify = p[Keys.justify] ?: d.justify,
-            statusBar = p[Keys.statusBar] ?: d.statusBar,
-            statusItems = p[Keys.statusItems]?.let { names -> StatusItem.entries.filter { it.name in names }.toSet() } ?: d.statusItems,
+            theme = ThemePreset.entries.firstOrNull { it.name == getString("theme", null) } ?: d.theme,
+            customBackground = getString("custom_background", null) ?: d.customBackground,
+            customText = getString("custom_text", null) ?: d.customText,
+            font = getString("font", null)?.takeIf { BuiltInFont.entries.any { f -> f.key == it } || File(fontsDir, it).exists() } ?: d.font,
+            fontSize = getFloat("font_size", d.fontSize),
+            lineHeight = getFloat("line_height", d.lineHeight),
+            margin = getFloat("margin", d.margin),
+            paragraphSpacing = getFloat("paragraph_spacing", d.paragraphSpacing),
+            justify = getBoolean("justify", d.justify),
+            statusBar = getBoolean("status_bar", d.statusBar),
+            statusItems = getStringSet("status_items", null)?.let { names -> StatusItem.entries.filter { it.name in names }.toSet() } ?: d.statusItems,
         )
-    }
+    })
+    val settings = _settings.asStateFlow()
 
-    suspend fun update(s: ReaderSettings) {
-        store.edit { p ->
-            p[Keys.theme] = s.theme.name
-            p[Keys.customBackground] = s.customBackground
-            p[Keys.customText] = s.customText
-            p[Keys.font] = s.font
-            p[Keys.fontSize] = s.fontSize
-            p[Keys.lineHeight] = s.lineHeight
-            p[Keys.margin] = s.margin
-            p[Keys.paragraphSpacing] = s.paragraphSpacing
-            p[Keys.justify] = s.justify
-            p[Keys.statusBar] = s.statusBar
-            p[Keys.statusItems] = s.statusItems.map { it.name }.toSet()
+    fun update(s: ReaderSettings) {
+        _settings.value = s
+        prefs.edit {
+            putString("theme", s.theme.name)
+            putString("custom_background", s.customBackground)
+            putString("custom_text", s.customText)
+            putString("font", s.font)
+            putFloat("font_size", s.fontSize)
+            putFloat("line_height", s.lineHeight)
+            putFloat("margin", s.margin)
+            putFloat("paragraph_spacing", s.paragraphSpacing)
+            putBoolean("justify", s.justify)
+            putBoolean("status_bar", s.statusBar)
+            putStringSet("status_items", s.statusItems.mapTo(mutableSetOf()) { it.name })
         }
     }
 

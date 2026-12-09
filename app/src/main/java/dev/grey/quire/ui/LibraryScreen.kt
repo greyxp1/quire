@@ -42,7 +42,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -69,7 +68,6 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
     val syncing by repo.syncing.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
-    var importing by remember { mutableIntStateOf(0) }
     var refreshing by remember { mutableStateOf(false) }
     var showFolders by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<Book?>(null) }
@@ -81,21 +79,11 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
         onPauseOrDispose {}
     }
 
-    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        uris.forEach { uri ->
-            scope.launch {
-                importing++
-                runCatching { repo.import(uri) }.onFailure { snackbar.showSnackbar("Could not import: ${it.message}") }
-                importing--
-            }
-        }
-    }
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         if (uri != null) {
             scope.launch { runCatching { repo.addFolder(uri) }.onFailure { snackbar.showSnackbar("Could not watch folder: ${it.message}") } }
         }
     }
-    val importFile = { filePicker.launch(arrayOf("application/epub+zip", "application/octet-stream")) }
     val chooseFolder = { folderPicker.launch(null) }
 
     Scaffold(
@@ -141,12 +129,9 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                     }
                 }
             }
-            if (syncing || importing > 0) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            if (books.isEmpty() && !syncing && importing == 0) {
-                Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Button(onClick = chooseFolder) { Text("Choose books folder") }
-                    TextButton(onClick = importFile) { Text("Import file") }
-                }
+            if (syncing) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            if (books.isEmpty() && !syncing) {
+                Button(onClick = chooseFolder, Modifier.align(Alignment.Center)) { Text("Choose books folder") }
             }
         }
     }
@@ -166,10 +151,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                         TextButton(onClick = { scope.launch { repo.removeFolder(folder) } }) { Text("Remove") }
                     }
                 }
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { showFolders = false; chooseFolder() }) { Text("Add folder") }
-                    TextButton(onClick = { showFolders = false; importFile() }) { Text("Import file") }
-                }
+                Button(onClick = { showFolders = false; chooseFolder() }, Modifier.padding(top = 8.dp)) { Text("Add folder") }
             }
         }
     }

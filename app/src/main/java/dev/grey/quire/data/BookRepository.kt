@@ -6,7 +6,6 @@ import android.net.Uri
 import android.os.Process
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
-import android.provider.OpenableColumns
 import dev.grey.quire.epub.countWords
 import dev.grey.quire.epub.entryStream
 import dev.grey.quire.epub.readPackage
@@ -74,17 +73,13 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     fun coverFile(book: Book) = book.coverFile?.let { File(coversDir, it) }
 
-    suspend fun import(uri: Uri): Long = copyAndParse(uri, { context.displayName(uri) }) { book, chapters, toc ->
-        dao.insertBook(book, chapters, toc)
-    }.also(::index)
-
     /**
      * Copies the EPUB into app storage, since ZipFile needs random access, and reads its package metadata
      * without touching chapter content. The copy is removed if parsing or [store] fails.
      */
     private suspend fun <T> copyAndParse(
         uri: Uri,
-        name: () -> String?,
+        name: String,
         store: suspend (Book, List<Chapter>, List<TocEntry>) -> T,
     ): T = withContext(Dispatchers.IO) {
         val fileName = "${UUID.randomUUID()}.epub"
@@ -105,7 +100,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
                 val titles = pkg.chapterTitles()
                 store(
                     Book(
-                        title = pkg.title ?: name()?.substringBeforeLast('.') ?: "Untitled",
+                        title = pkg.title ?: name.substringBeforeLast('.'),
                         author = pkg.author,
                         fileName = fileName,
                         coverFile = cover,
@@ -264,7 +259,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     /** Imports [file] as a new book, or replaces [existing]'s content when the file changed. */
     private suspend fun importSource(file: SourceFile, existing: Book?) {
-        val id = copyAndParse(Uri.parse(file.uri), { file.path.substringAfterLast('/') }) { book, chapters, toc ->
+        val id = copyAndParse(Uri.parse(file.uri), file.path.substringAfterLast('/')) { book, chapters, toc ->
             val fresh = book.copy(sourceUri = file.uri, sourceModifiedAt = file.modifiedAt, sourceSize = file.size)
             if (existing == null) {
                 dao.insertBook(fresh, chapters, toc)
@@ -337,9 +332,6 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         const val READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     }
 }
-
-fun Context.displayName(uri: Uri): String? =
-    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
 
 /** A document found in a watched folder. [path] is relative to the folder. */
 data class SourceFile(val uri: String, val path: String, val modifiedAt: Long, val size: Long)

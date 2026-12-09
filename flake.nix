@@ -26,15 +26,21 @@
         python3 ${./tools/build_dictionary.py} ${pkgs.wordnet}/dict $out
       '';
 
-      # Copy into app/src/main/res/font after updating nixpkgs.
-      fonts = pkgs.runCommand "fonts" {} ''
-        mkdir $out
-        cd ${pkgs.crimson-pro}/share/fonts/truetype
-        cp CrimsonPro-Regular.ttf $out/crimson_pro_regular.ttf
-        cp CrimsonPro-Italic.ttf $out/crimson_pro_italic.ttf
-        cp CrimsonPro-Bold.ttf $out/crimson_pro_bold.ttf
-        cp CrimsonPro-BoldItalic.ttf $out/crimson_pro_bold_italic.ttf
-      '';
+      # Copy into app/src/main/res/font after updating nixpkgs or Libron.
+      fonts = let
+        libron = pkgs.fetchzip {
+          url = "https://github.com/nicoverbruggen/libron/releases/download/v0.33/Libron.zip";
+          stripRoot = false;
+          hash = "sha256-/C0FkiMAms4woWo5aVO3g4nJ0r9dwjjmKvtXBeYl02s=";
+        };
+      in
+        pkgs.runCommand "fonts" {} ''
+          mkdir $out
+          for style in Regular:regular Italic:italic Bold:bold BoldItalic:bold_italic; do
+            cp ${libron}/Libron-''${style%:*}.ttf $out/libron_''${style#*:}.ttf
+            cp ${pkgs.literata}/share/fonts/truetype/Literata-''${style%:*}.ttf $out/literata_''${style#*:}.ttf
+          done
+        '';
     };
 
     devShells.${system}.default = pkgs.mkShell {

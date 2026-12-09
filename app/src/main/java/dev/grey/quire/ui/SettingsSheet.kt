@@ -28,7 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.grey.quire.data.FONT_BOOK
+import dev.grey.quire.data.FONT_LIBRON
+import dev.grey.quire.data.FONT_LITERATA
 import dev.grey.quire.data.FONT_MONO
 import dev.grey.quire.data.FONT_SANS
 import dev.grey.quire.data.FONT_SERIF
@@ -77,7 +78,7 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
 
             Label("Font")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (listOf(FONT_BOOK to "Crimson Pro", FONT_SERIF to "Serif", FONT_SANS to "Sans", FONT_MONO to "Mono") + fonts.map { it to it.substringBeforeLast('.') })
+                (listOf(FONT_LIBRON to "Libron", FONT_LITERATA to "Literata", FONT_SERIF to "Serif", FONT_SANS to "Sans", FONT_MONO to "Mono") + fonts.map { it to it.substringBeforeLast('.') })
                     .forEach { (font, label) ->
                         FilterChip(selected = settings.font == font, onClick = { update(settings.copy(font = font)) }, label = { Text(label) })
                     }

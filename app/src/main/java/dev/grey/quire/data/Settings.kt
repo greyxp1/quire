@@ -24,7 +24,8 @@ enum class ThemePreset(val label: String, val background: Color, val text: Color
     Light("Light", Color.White, Color(0xFF1A1A1A)),
 }
 
-const val FONT_BOOK = "crimson_pro"
+const val FONT_LIBRON = "libron"
+const val FONT_LITERATA = "literata"
 const val FONT_SERIF = "serif"
 const val FONT_SANS = "sans"
 const val FONT_MONO = "mono"
@@ -39,8 +40,8 @@ data class ReaderSettings(
     val theme: ThemePreset = ThemePreset.Black,
     val customBackground: String = "",
     val customText: String = "",
-    /** [FONT_BOOK], [FONT_SERIF], [FONT_SANS], [FONT_MONO] or an imported font file name. */
-    val font: String = FONT_BOOK,
+    /** [FONT_LIBRON], [FONT_LITERATA], [FONT_SERIF], [FONT_SANS], [FONT_MONO] or an imported font file name. */
+    val font: String = FONT_LIBRON,
     val fontSize: Float = 18f,
     val lineHeight: Float = 1.5f,
     val margin: Float = 45f,
@@ -134,7 +135,7 @@ class SettingsStore(private val context: Context) {
     }
 
     private companion object {
-        val builtInFonts = setOf(FONT_BOOK, FONT_SERIF, FONT_SANS, FONT_MONO)
+        val builtInFonts = setOf(FONT_LIBRON, FONT_LITERATA, FONT_SERIF, FONT_SANS, FONT_MONO)
     }
 }
 

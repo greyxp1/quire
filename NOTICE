@@ -1,0 +1,14 @@
+Quire bundles the following third-party works.
+
+Libron 0.33 (app/src/main/res/font/libron_*.ttf)
+Copyright 2026 Nico Verbruggen (https://github.com/nicoverbruggen/libron), with Reserved Font Name Libron.
+Based on Readerly by Nico Verbruggen and Newsreader by the Newsreader Project Authors.
+Licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+
+Literata 3.103 (app/src/main/res/font/literata_*.ttf)
+Copyright 2017 The Literata Project Authors (https://github.com/googlefonts/literata).
+Licensed under the SIL Open Font License 1.1 (https://openfontlicense.org).
+
+WordNet 3.0 (app/src/main/assets/dictionary.db is derived from it)
+Copyright 2006 by Princeton University. All rights reserved.
+Licensed under the WordNet 3.0 license (https://wordnet.princeton.edu/license-and-commercial-use).

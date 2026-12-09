@@ -148,7 +148,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
 
     if (showFolders) {
         val folders by repo.folders.collectAsStateWithLifecycle()
-        ModalBottomSheet(onDismissRequest = { showFolders = false }) {
+        ModalBottomSheet({ showFolders = false }, Modifier.belowStatusBar()) {
             Column(Modifier.padding(start = 24.dp, end = 12.dp, bottom = 24.dp)) {
                 folders.sorted().forEach { folder ->
                     val name by produceState("", folder) { value = repo.folderName(folder) }

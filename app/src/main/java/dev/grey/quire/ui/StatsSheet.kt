@@ -56,7 +56,7 @@ fun StatsSheet(bookId: Long, dao: BookDao, outlook: BookOutlook, onDismiss: () -
     }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismiss, Modifier.belowStatusBar()) {
         LazyColumn(state = listState, contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 32.dp)) {
             item { Heading("This book") }
             outlook.bookLeft?.let { item { Stat("Time left", it) } }

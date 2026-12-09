@@ -350,7 +350,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TocSheet(bookId: Long, controller: ReaderController, current: Position, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismiss, Modifier.belowStatusBar()) {
         val entries by produceState<List<TocEntry>?>(null) {
             value = controller.toc().ifEmpty {
                 List(controller.chapterCount) { TocEntry(bookId, it, controller.chapterTitle(it), 0, it, null) }

@@ -1,12 +1,15 @@
 package dev.grey.quire.ui
 
 import android.app.Activity
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
@@ -68,5 +71,11 @@ val Libron = FontFamily(
     Font(R.font.libron_bold, FontWeight.Bold),
     Font(R.font.libron_bold_italic, FontWeight.Bold, FontStyle.Italic),
 )
+
+/**
+ * Keeps a bottom sheet below the status bar. Otherwise a tall sheet pads its content out from under the bar and the
+ * padding shrinks as it is dragged down, so the sheet resizes mid-drag, its anchors move and the drag snaps back and forth.
+ */
+fun Modifier.belowStatusBar() = statusBarsPadding().displayCutoutPadding()
 
 val Color.faded get() = copy(alpha = alpha * 0.6f)

@@ -42,7 +42,7 @@ fun DefinitionSheet(word: String, app: QuireApp, onDismiss: () -> Unit) {
     val base = definition?.groups?.map { it.lemma }?.distinct()?.singleOrNull()?.takeIf { it != headword }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    ModalBottomSheet(onDismiss, Modifier.belowStatusBar()) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),

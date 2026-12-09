@@ -1,7 +1,5 @@
 package dev.grey.quire.ui
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -23,34 +21,21 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.grey.quire.data.BuiltInFont
 import dev.grey.quire.data.ReaderSettings
 import dev.grey.quire.data.SettingsStore
 import dev.grey.quire.data.StatusItem
 import dev.grey.quire.data.ThemePreset
 import dev.grey.quire.data.parseHex
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () -> Unit) {
-    val scope = rememberCoroutineScope()
     val update = store::update
-    var fonts by remember { mutableStateOf(store.customFonts()) }
-    val fontPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            store.importFont(uri)?.let {
-                fonts = store.customFonts()
-                store.update(settings.copy(font = it))
-            }
-        }
-    }
 
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
@@ -70,15 +55,6 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 HexField("Background", settings.customBackground, Modifier.weight(1f)) { update(settings.copy(customBackground = it)) }
                 HexField("Text", settings.customText, Modifier.weight(1f)) { update(settings.copy(customText = it)) }
-            }
-
-            Label("Font")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (BuiltInFont.entries.map { it.key to it.name } + fonts.map { it to it.substringBeforeLast('.') })
-                    .forEach { (font, label) ->
-                        FilterChip(selected = settings.font == font, onClick = { update(settings.copy(font = font)) }, label = { Text(label) })
-                    }
-                FilterChip(selected = false, onClick = { fontPicker.launch(arrayOf("font/*", "application/x-font-ttf", "application/vnd.ms-opentype", "application/octet-stream")) }, label = { Text("Import") })
             }
 
             Setting("Size", "${settings.fontSize.roundToInt()}", settings.fontSize, 12f..36f, 23) { update(settings.copy(fontSize = it)) }

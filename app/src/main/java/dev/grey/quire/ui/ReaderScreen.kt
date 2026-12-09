@@ -197,11 +197,10 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     }
 
     val fg = settings.text
-    val fontFamily = rememberFontFamily(app.settings, settings.font)
-    val style = remember(settings, fontFamily) {
+    val style = remember(settings) {
         TextStyle(
             color = fg,
-            fontFamily = fontFamily,
+            fontFamily = Libron,
             fontSize = settings.fontSize.sp,
             lineHeight = (settings.fontSize * settings.lineHeight).sp,
             textAlign = if (settings.justify) TextAlign.Justify else TextAlign.Start,
@@ -209,7 +208,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
             lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
         )
     }
-    // Page text keeps the chosen font's weights like other readers do, even with the system Bold text setting on.
+    // Page text keeps Libron's weights like other readers do, even with the system Bold text setting on.
     val pageFonts = remember(context) {
         val config = Configuration(context.resources.configuration)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) config.fontWeightAdjustment = 0

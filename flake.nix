@@ -26,7 +26,7 @@
         HOME=$TMPDIR kotlin ${./tools/dictionary.main.kts} ${pkgs.wordnet}/dict | sqlite3 -bail $out
       '';
 
-      # Copy into app/src/main/res/font after updating nixpkgs or Libron.
+      # Copy into app/src/main/res/font after updating Libron.
       fonts = let
         libron = pkgs.fetchzip {
           url = "https://github.com/nicoverbruggen/libron/releases/download/v0.33/Libron.zip";
@@ -38,7 +38,6 @@
           mkdir $out
           for style in Regular:regular Italic:italic Bold:bold BoldItalic:bold_italic; do
             cp ${libron}/Libron-''${style%:*}.ttf $out/libron_''${style#*:}.ttf
-            cp ${pkgs.literata}/share/fonts/truetype/Literata-''${style%:*}.ttf $out/literata_''${style#*:}.ttf
           done
         '';
     };

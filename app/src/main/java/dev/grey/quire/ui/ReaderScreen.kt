@@ -82,6 +82,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.createFontFamilyResolver
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -200,6 +201,8 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
             fontSize = settings.fontSize.sp,
             lineHeight = (settings.fontSize * settings.lineHeight).sp,
             textAlign = if (settings.justify) TextAlign.Justify else TextAlign.Start,
+            // Untrimmed leading keeps paragraph gaps at line spacing plus paragraph spacing, as in Moon+.
+            lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None),
         )
     }
     // Page text keeps the chosen font's weights like other readers do, even with the system Bold text setting on.
@@ -225,7 +228,7 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
                 // Padding outside the list clips scrolling text to a band clear of the hidden bars and camera cutout.
                 modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { overlay = !overlay } }.padding(
                     top = bars.calculateTopPadding() + 32.dp,
-                    bottom = bars.calculateBottomPadding() + statusHeight + 32.dp,
+                    bottom = bars.calculateBottomPadding() + statusHeight + 45.dp,
                 ),
                 contentPadding = PaddingValues(horizontal = settings.margin.dp),
             ) {

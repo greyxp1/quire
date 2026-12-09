@@ -1,5 +1,6 @@
 package dev.grey.quire.epub
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -36,6 +37,7 @@ private val skippedTags = setOf("head", "script", "style", "title", "noscript")
 
 private val bold = SpanStyle(fontWeight = FontWeight.Bold)
 private val italic = SpanStyle(fontStyle = FontStyle.Italic)
+private val LinkColor = Color(0xFF6060E4)
 
 private fun inlineStyle(tag: String, css: String?): SpanStyle? {
     val style = when (tag) {
@@ -46,7 +48,7 @@ private fun inlineStyle(tag: String, css: String?): SpanStyle? {
         "code", "tt", "kbd", "samp", "pre" -> SpanStyle(fontFamily = FontFamily.Monospace)
         "sup" -> SpanStyle(baselineShift = BaselineShift.Superscript, fontSize = 0.75.em)
         "sub" -> SpanStyle(baselineShift = BaselineShift.Subscript, fontSize = 0.75.em)
-        "a" -> SpanStyle(textDecoration = TextDecoration.Underline)
+        "a" -> SpanStyle(color = LinkColor)
         else -> null
     }
     if (css == null) return style

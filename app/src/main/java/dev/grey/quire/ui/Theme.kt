@@ -1,6 +1,8 @@
 package dev.grey.quire.ui
 
 import android.app.Activity
+import android.content.Context
+import android.graphics.Typeface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
@@ -11,9 +13,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.AndroidFont
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.view.WindowCompat
 import dev.grey.quire.R
@@ -75,8 +80,30 @@ fun rememberFontFamily(store: SettingsStore, font: String): FontFamily {
             FONT_SERIF -> FontFamily.Serif
             FONT_SANS -> FontFamily.SansSerif
             FONT_MONO -> FontFamily.Monospace
-            else -> store.typeface(font)?.let(::FontFamily) ?: FontFamily.Serif
+            else -> store.typeface(font)?.let(::stylesOf) ?: FontFamily.Serif
         }
+    }
+}
+
+/**
+ * Registers italic, bold and bold italic for an imported font so Android fakes the styles a single-style file lacks.
+ * Compose synthesis slanted such files but left bold text regular on device.
+ */
+private fun stylesOf(typeface: Typeface) = FontFamily(
+    listOf(FontWeight.Normal, FontWeight.Bold).flatMap { weight ->
+        listOf(FontStyle.Normal, FontStyle.Italic).map { style -> StyledFont(typeface, weight, style) }
+    },
+)
+
+private class StyledFont(val base: Typeface, override val weight: FontWeight, override val style: FontStyle) :
+    AndroidFont(FontLoadingStrategy.Blocking, Loader, FontVariation.Settings()) {
+    private object Loader : TypefaceLoader {
+        override fun loadBlocking(context: Context, font: AndroidFont): Typeface {
+            val styled = font as StyledFont
+            return Typeface.create(styled.base, styled.weight.weight, styled.style == FontStyle.Italic)
+        }
+
+        override suspend fun awaitLoad(context: Context, font: AndroidFont) = loadBlocking(context, font)
     }
 }
 

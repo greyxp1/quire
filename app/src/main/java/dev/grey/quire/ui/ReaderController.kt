@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import dev.grey.quire.data.Book
 import dev.grey.quire.data.BookRepository
@@ -155,12 +156,12 @@ class ReaderController(
         if (resizing != null || window.isEmpty()) return
         val head = window.first()
         val tail = window.last()
-        val job = when {
-            after < EDGE_ITEMS && tail.index + 1 < chapters.size -> scope.launch {
+        when {
+            after < EDGE_ITEMS && tail.index + 1 < chapters.size -> resize {
                 window = window + chapter(tail.index + 1)
                 prefetch(tail.index + 1)
             }
-            before < EDGE_ITEMS && head.index > 0 -> scope.launch {
+            before < EDGE_ITEMS && head.index > 0 -> resize {
                 val chapter = chapter(head.index - 1)
                 // Added hidden so the list is unchanged, then revealed in steps the list can follow.
                 window = listOf(chapter) + window
@@ -173,7 +174,7 @@ class ReaderController(
                 withFrameNanos {}
                 prefetch(chapter.index)
             }
-            window.size > WINDOW_CHAPTERS && head.index < firstChapter - 1 -> scope.launch {
+            window.size > WINDOW_CHAPTERS && head.index < firstChapter - 1 -> resize {
                 while (skip < head.blocks.size) {
                     withFrameNanos {}
                     skip = (skip + SHIFT_STEP).coerceAtMost(head.blocks.size)
@@ -181,26 +182,34 @@ class ReaderController(
                 window = window.drop(1)
                 skip = 0
             }
-            window.size > WINDOW_CHAPTERS && tail.index > lastChapter + 1 -> {
-                window = window.dropLast(1)
-                return
-            }
-            else -> return
+            window.size > WINDOW_CHAPTERS && tail.index > lastChapter + 1 -> window = window.dropLast(1)
         }
-        resizing = job
-        job.invokeOnCompletion { if (resizing === job) resizing = null }
     }
 
-    fun jumpTo(target: Position, from: Position?) = scope.launch {
-        if (target.chapter !in chapters.indices) return@launch
+    /**
+     * Holds the window as the jump's change in progress until the list has scrolled to [target]. Otherwise the
+     * range still visible before the scroll starts a resize that shifts the list under the requested index.
+     */
+    fun jumpTo(target: Position, from: Position?) {
+        if (target.chapter !in chapters.indices) return
         jumping = true
         from?.let(history::add)
-        val chapter = chapter(target.chapter)
         resizing?.cancel()
-        if (window.none { it.index == chapter.index }) window = listOf(chapter)
-        skip = 0
-        scrollRequest = target.copy(block = target.block.coerceIn(0, chapter.blocks.lastIndex))
-        prefetch(chapter.index)
+        scrollRequest = null
+        resize {
+            val chapter = chapter(target.chapter)
+            if (window.none { it.index == chapter.index }) window = listOf(chapter)
+            skip = 0
+            scrollRequest = target.copy(block = target.block.coerceIn(0, chapter.blocks.lastIndex))
+            prefetch(chapter.index)
+            snapshotFlow { scrollRequest }.first { it == null }
+        }
+    }
+
+    private fun resize(change: suspend CoroutineScope.() -> Unit) {
+        val job = scope.launch(block = change)
+        resizing = job
+        job.invokeOnCompletion { if (resizing === job) resizing = null }
     }
 
     fun goBack() {

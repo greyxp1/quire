@@ -96,7 +96,7 @@
           booksDir = mkOption {
             type = types.nullOr types.path;
             default = null;
-            description = "EPUB folder, read-only to the server. Defaults to the books folder in dataDir.";
+            description = "EPUB folder, read-only to the server. Defaults to the books folder in dataDir, which members of the group can add books to.";
           };
           user = mkOption {
             type = types.str;
@@ -118,7 +118,10 @@
           };
           users.groups = lib.mkIf (cfg.group == "quire") {quire = {};};
 
-          systemd.tmpfiles.rules = ["d ${cfg.dataDir} 0700 ${cfg.user} ${cfg.group} -"];
+          # The service UMask keeps the database and join code private to its user.
+          systemd.tmpfiles.rules =
+            ["d ${cfg.dataDir} 0750 ${cfg.user} ${cfg.group} -"]
+            ++ lib.optional (cfg.booksDir == null) "d ${cfg.dataDir}/books 2775 ${cfg.user} ${cfg.group} -";
 
           systemd.services.quire-server = {
             description = "Quire sync server";

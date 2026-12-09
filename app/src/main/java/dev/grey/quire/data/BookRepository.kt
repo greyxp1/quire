@@ -394,7 +394,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         }
         val books = dao.serverBooks().associateBy { it.serverId }
         val found = entries.mapTo(HashSet()) { it.id }
-        books.values.filter { it.isRemote && it.serverId !in found }.forEach { delete(it) }
+        books.values.filter { it.serverId !in found && it.id != openBook }.forEach { delete(it) }
         val coverWork = entries.filter { entry ->
             val book = books[entry.id]
             book == null || book.isRemote && book.serverCoverHash != entry.coverHash

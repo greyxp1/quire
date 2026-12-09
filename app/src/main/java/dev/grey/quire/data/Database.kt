@@ -101,7 +101,7 @@ data class ReadingTotals(val activeMs: Long, val readingMs: Long, val wordsRead:
 
 @Dao
 interface BookDao {
-    @Query("SELECT * FROM books ORDER BY COALESCE(lastReadAt, addedAt) DESC")
+    @Query("SELECT * FROM books ORDER BY title COLLATE NOCASE ASC, id ASC")
     fun books(): Flow<List<Book>>
 
     @Query("SELECT * FROM books WHERE id = :id")

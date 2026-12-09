@@ -340,29 +340,25 @@ private fun FolderCard(folder: LibraryFolder, repo: BookRepository, onClick: () 
             .padding(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            for (row in 0..1) {
-                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    for (col in 0..1) {
-                        val book = previews.getOrNull(row * 2 + col)
-                        Box(
-                            Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(3.dp))
-                                .background(
-                                    if (book != null) MaterialTheme.colorScheme.surfaceContainerHighest
-                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
-                                ),
-                        ) {
-                            val cover = book?.let(repo::coverFile)
-                            if (cover != null) {
-                                AsyncImage(
-                                    cover,
-                                    book.title,
-                                    Modifier.fillMaxSize().alpha(if (book.isRemote) 0.6f else 1f),
-                                    contentScale = ContentScale.Crop,
-                                )
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            when (previews.size) {
+                1 -> FolderCoverCell(previews[0], repo, Modifier.fillMaxSize())
+                2 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    FolderCoverCell(previews[0], repo, Modifier.weight(1f).fillMaxHeight())
+                    FolderCoverCell(previews[1], repo, Modifier.weight(1f).fillMaxHeight())
+                }
+                3 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    FolderCoverCell(previews[0], repo, Modifier.weight(1f).fillMaxHeight())
+                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        FolderCoverCell(previews[1], repo, Modifier.weight(1f).fillMaxWidth())
+                        FolderCoverCell(previews[2], repo, Modifier.weight(1f).fillMaxWidth())
+                    }
+                }
+                else -> Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    for (row in 0..1) {
+                        Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                            for (col in 0..1) {
+                                FolderCoverCell(previews[row * 2 + col], repo, Modifier.weight(1f).fillMaxHeight())
                             }
                         }
                     }
@@ -383,6 +379,17 @@ private fun FolderCard(folder: LibraryFolder, repo: BookRepository, onClick: () 
                 color = MaterialTheme.colorScheme.onSurface.faded,
             )
         }
+    }
+}
+
+@Composable
+private fun FolderCoverCell(book: Book, repo: BookRepository, modifier: Modifier) {
+    val cell = modifier.clip(RoundedCornerShape(3.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest)
+    val cover = repo.coverFile(book)
+    if (cover != null) {
+        AsyncImage(cover, book.title, cell.alpha(if (book.isRemote) 0.6f else 1f), contentScale = ContentScale.Crop)
+    } else {
+        Box(cell)
     }
 }
 

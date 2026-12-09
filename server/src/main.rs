@@ -12,20 +12,17 @@ use std::{
     io::{self, BufRead},
     path::PathBuf,
     process::ExitCode,
-    sync::Mutex,
 };
 
 const USAGE: &str = "\
 Usage:
   quire-server serve [--listen ADDR] [--data-dir DIR] [--books-dir DIR]
-  quire-server users [--data-dir DIR]
   quire-server add-user NAME [--admin] [--data-dir DIR]
   quire-server set-password NAME [--data-dir DIR]
-  quire-server make-admin NAME [--data-dir DIR]
 
 Options fall back to QUIRE_LISTEN, QUIRE_DATA_DIR and QUIRE_BOOKS_DIR, then to 127.0.0.1:8080,
 /var/lib/quire and the books folder in the data directory. add-user and set-password read the
-password from standard input. set-password creates NAME if needed and signs NAME out everywhere.
+password from standard input, and set-password signs NAME out everywhere.
 ";
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -79,31 +76,17 @@ fn run(mut args: impl Iterator<Item = String>, mut input: impl BufRead) -> Resul
 
     match (command.as_str(), name) {
         ("serve", None) => {
-            let books_dir = match opt("books-dir", "QUIRE_BOOKS_DIR") {
-                Some(dir) => PathBuf::from(dir),
-                None => {
-                    let dir = data_dir.join("books");
-                    fs::create_dir_all(&dir)?;
-                    dir
-                }
-            };
+            let books_dir = opt("books-dir", "QUIRE_BOOKS_DIR")
+                .map_or_else(|| data_dir.join("books"), PathBuf::from);
+            // Creating an existing folder is a no-op, so a read-only books folder is fine.
+            fs::create_dir_all(&books_dir)?;
             let listen = opt("listen", "QUIRE_LISTEN").unwrap_or_else(|| "127.0.0.1:8080".into());
-            let app = http::App::new(http::Inner {
-                db: Mutex::new(db::open(&data_dir)?),
+            let app = http::App::new(
+                db::open(&data_dir)?,
                 books_dir,
-                tz: jiff::tz::TimeZone::system(),
-            });
+                jiff::tz::TimeZone::system(),
+            );
             tokio::runtime::Runtime::new()?.block_on(http::serve(&listen, app))?;
-        }
-        ("users", None) => {
-            for account in auth::accounts(&db::open(&data_dir)?)? {
-                let user = account.user;
-                println!(
-                    "{}{}",
-                    user.name,
-                    if user.is_admin { " (admin)" } else { "" }
-                );
-            }
         }
         ("add-user", Some(name)) => {
             let name = name.trim();
@@ -118,19 +101,8 @@ fn run(mut args: impl Iterator<Item = String>, mut input: impl BufRead) -> Resul
         ("set-password", Some(name)) => {
             let hash = read_password(&mut input)?;
             let mut conn = db::open(&data_dir)?;
-            match auth::find(&conn, &name)? {
-                Some((user, _)) => {
-                    auth::set_password(&mut conn, user.id, &hash, None)?;
-                }
-                None => {
-                    auth::create_user(&conn, &name, &hash, false)?;
-                }
-            }
-        }
-        ("make-admin", Some(name)) => {
-            if !auth::make_admin(&db::open(&data_dir)?, &name)? {
-                return Err(format!("no user named {name}").into());
-            }
+            let (user, _) = auth::find(&conn, &name)?.ok_or(format!("no user named {name}"))?;
+            auth::set_password(&mut conn, user.id, &hash, None)?;
         }
         _ => return Err(format!("unknown command\n\n{USAGE}").into()),
     }

@@ -25,6 +25,7 @@ pub struct Cover {
     pub hash: String,
 }
 
+/// Books read back from the database leave out their cover, which only the cover request needs.
 pub struct Book {
     pub id: String,
     pub rel_path: String,
@@ -36,6 +37,8 @@ pub struct Book {
     pub cover: Option<Cover>,
 }
 
+/// `state_updated_at` changes whenever the listing user's reading state for the book does, so
+/// clients only send and fetch state that changed.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Entry {
@@ -47,6 +50,7 @@ pub struct Entry {
     epub_hash: String,
     cover_hash: Option<String>,
     updated_at: i64,
+    state_updated_at: Option<i64>,
 }
 
 struct Found {
@@ -55,23 +59,48 @@ struct Found {
     mtime_ms: i64,
 }
 
-/// The id follows the path, so replacing a book in place keeps its id and reading state.
+struct Cached {
+    id: String,
+    size: i64,
+    mtime_ms: i64,
+    epub_hash: String,
+}
+
+/// A new book's id follows its path, so replacing a book in place keeps its id and reading state.
 pub fn book_id(rel_path: &str) -> String {
     hex(&Sha256::digest(rel_path.as_bytes())[..16])
 }
 
-/// Indexes new and changed EPUBs under `root` and forgets removed ones. Hashing runs without
-/// holding the database so requests keep being served during a large import.
-pub fn scan(db: &Mutex<Connection>, root: &Path) -> Result<(), Error> {
+/// Indexes new and changed EPUBs under `root` and forgets removed ones. A book moved or renamed
+/// keeps its id when its contents are unchanged, and books in folders that cannot be read stay
+/// listed. Hashing runs without holding the database so requests keep being served during a large
+/// import, while `scanning` keeps concurrent listings from hashing the same files twice.
+pub fn scan(db: &Mutex<Connection>, scanning: &Mutex<()>, root: &Path) -> Result<(), Error> {
+    let _scanning = scanning.lock().unwrap_or_else(|e| e.into_inner());
     let mut found = Vec::new();
-    walk(root, root, &mut found)?;
-    let cached: HashMap<String, (i64, i64)> = lock(db)
-        .prepare("SELECT rel_path, size, mtime_ms FROM books")?
-        .query_map([], |row| Ok((row.get(0)?, (row.get(1)?, row.get(2)?))))?
+    let mut unreadable = Vec::new();
+    walk(root, root, &mut found, &mut unreadable)?;
+    let cached: HashMap<String, Cached> = lock(db)
+        .prepare("SELECT rel_path, id, size, mtime_ms, epub_hash FROM books")?
+        .query_map([], |row| {
+            Ok((
+                row.get(0)?,
+                Cached {
+                    id: row.get(1)?,
+                    size: row.get(2)?,
+                    mtime_ms: row.get(3)?,
+                    epub_hash: row.get(4)?,
+                },
+            ))
+        })?
         .collect::<Result<_, _>>()?;
-    let fresh: Vec<Book> = found
+    let mut fresh: Vec<Book> = found
         .iter()
-        .filter(|f| cached.get(&f.rel_path) != Some(&(f.size, f.mtime_ms)))
+        .filter(|f| {
+            cached
+                .get(&f.rel_path)
+                .is_none_or(|c| (c.size, c.mtime_ms) != (f.size, f.mtime_ms))
+        })
         .filter_map(|f| {
             index(root, f)
                 .inspect_err(|e| eprintln!("skipping {}: {e}", f.rel_path))
@@ -79,34 +108,66 @@ pub fn scan(db: &Mutex<Connection>, root: &Path) -> Result<(), Error> {
         })
         .collect();
     let present: HashSet<&str> = found.iter().map(|f| f.rel_path.as_str()).collect();
+    let gone: Vec<&String> = cached
+        .keys()
+        .filter(|p| !present.contains(p.as_str()) && !unreadable.iter().any(|d| p.starts_with(d)))
+        .collect();
+    let mut moved: HashMap<&str, &str> = gone
+        .iter()
+        .map(|p| (cached[*p].epub_hash.as_str(), cached[*p].id.as_str()))
+        .collect();
+    let mut taken: HashSet<String> = cached.values().map(|c| c.id.clone()).collect();
+    for book in &mut fresh {
+        if let Some(c) = cached.get(&book.rel_path) {
+            book.id = c.id.clone();
+        } else if let Some(id) = moved.remove(book.epub_hash.as_str()) {
+            book.id = id.to_owned();
+        } else if taken.contains(&book.id) {
+            // A book moved away from this path still holds the id the path would give.
+            book.id = random_id()?;
+        }
+        taken.insert(book.id.clone());
+    }
     let mut conn = lock(db);
     let tx = conn.transaction()?;
     for book in &fresh {
         upsert(&tx, book)?;
     }
-    for rel_path in cached.keys().filter(|p| !present.contains(p.as_str())) {
+    // Moved books were replaced under their new path, so this only removes deleted ones.
+    for rel_path in gone {
         tx.execute("DELETE FROM books WHERE rel_path = ?1", [rel_path])?;
     }
     tx.commit()?;
     Ok(())
 }
 
-pub fn list(conn: &Connection) -> rusqlite::Result<Vec<Entry>> {
-    conn.prepare("SELECT id, rel_path, title, author, size, epub_hash, cover_hash, mtime_ms FROM books ORDER BY rel_path")?
-        .query_map([], |row| {
-            let rel_path: String = row.get(1)?;
-            Ok(Entry {
-                id: row.get(0)?,
-                filename: rel_path.rsplit('/').next().unwrap_or_default().to_owned(),
-                title: row.get(2)?,
-                author: row.get(3)?,
-                size: row.get(4)?,
-                epub_hash: row.get(5)?,
-                cover_hash: row.get(6)?,
-                updated_at: row.get(7)?,
-            })
-        })?
-        .collect()
+fn random_id() -> Result<String, Error> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes)?;
+    Ok(hex(&bytes))
+}
+
+pub fn list(conn: &Connection, user: i64) -> rusqlite::Result<Vec<Entry>> {
+    conn.prepare(
+        "SELECT b.id, b.rel_path, b.title, b.author, b.size, b.epub_hash, b.cover_hash, b.mtime_ms, s.updated_at
+         FROM books b LEFT JOIN states s ON s.book_id = b.id AND s.user_id = ?1
+         ORDER BY b.rel_path",
+    )?
+    .query_map([user], |row| {
+        let rel_path: String = row.get(1)?;
+        Ok(Entry {
+            id: row.get(0)?,
+            filename: rel_path.rsplit('/').next().unwrap_or_default().to_owned(),
+            title: row.get(2)?,
+            author: row.get(3)?,
+            size: row.get(4)?,
+            epub_hash: row.get(5)?,
+            cover_hash: row.get(6)?,
+            updated_at: row.get(7)?,
+            state_updated_at: row.get(8)?,
+        })
+    })?
+    .collect()
 }
 
 pub fn exists(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
@@ -115,17 +176,14 @@ pub fn exists(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
         .map(|r| r.is_some())
 }
 
-/// The book as it is on disk now, reindexing it if it changed since the last scan.
+/// The book as it is on disk now, reindexing it if it changed since the last scan. A missing file
+/// is left for the next scan, which notices when it moved.
 pub fn current(db: &Mutex<Connection>, root: &Path, id: &str) -> Result<Option<Book>, Error> {
     let Some(book) = lock(db)
         .query_row(
-            "SELECT id, rel_path, size, mtime_ms, epub_hash, title, author, cover, cover_mime, cover_hash FROM books WHERE id = ?1",
+            "SELECT id, rel_path, size, mtime_ms, epub_hash, title, author FROM books WHERE id = ?1",
             [id],
             |row| {
-                let cover = match (row.get::<_, Option<Vec<u8>>>(7)?, row.get(8)?, row.get(9)?) {
-                    (Some(bytes), Some(mime), Some(hash)) => Some(Cover { bytes, mime, hash }),
-                    _ => None,
-                };
                 Ok(Book {
                     id: row.get(0)?,
                     rel_path: row.get(1)?,
@@ -134,7 +192,7 @@ pub fn current(db: &Mutex<Connection>, root: &Path, id: &str) -> Result<Option<B
                     epub_hash: row.get(4)?,
                     title: row.get(5)?,
                     author: row.get(6)?,
-                    cover,
+                    cover: None,
                 })
             },
         )
@@ -148,18 +206,28 @@ pub fn current(db: &Mutex<Connection>, root: &Path, id: &str) -> Result<Option<B
             mtime_ms: mtime_ms(&meta)?,
             rel_path: book.rel_path.clone(),
         },
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            lock(db).execute("DELETE FROM books WHERE id = ?1", [id])?;
-            return Ok(None);
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
     if (found.size, found.mtime_ms) == (book.size, book.mtime_ms) {
         return Ok(Some(book));
     }
-    let book = index(root, &found)?;
-    upsert(&lock(db), &book)?;
-    Ok(Some(book))
+    let fresh = Book {
+        id: book.id,
+        ..index(root, &found)?
+    };
+    upsert(&lock(db), &fresh)?;
+    Ok(Some(fresh))
+}
+
+/// The cover's type and bytes.
+pub fn cover(conn: &Connection, id: &str) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
+    conn.query_row(
+        "SELECT cover_mime, cover FROM books WHERE id = ?1 AND cover IS NOT NULL",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
 }
 
 pub fn lock(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
@@ -186,8 +254,15 @@ fn upsert(conn: &Connection, b: &Book) -> rusqlite::Result<usize> {
     )
 }
 
-/// Skips hidden folders such as `.quire` and `.stfolder`, and never follows folder symlinks.
-fn walk(root: &Path, dir: &Path, out: &mut Vec<Found>) -> io::Result<()> {
+/// Skips hidden folders such as `.quire` and `.stfolder`, and never follows folder symlinks. A
+/// subfolder that cannot be read is skipped and noted in `unreadable` as its path with a trailing
+/// slash.
+fn walk(
+    root: &Path,
+    dir: &Path,
+    out: &mut Vec<Found>,
+    unreadable: &mut Vec<String>,
+) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
         let file_name = entry.file_name();
@@ -198,17 +273,22 @@ fn walk(root: &Path, dir: &Path, out: &mut Vec<Found>) -> io::Result<()> {
             continue;
         }
         let path = entry.path();
+        let rel_path = path.strip_prefix(root).ok().and_then(Path::to_str);
         if entry.file_type()?.is_dir() {
-            walk(root, &path, out)?;
+            if let Err(e) = walk(root, &path, out, unreadable) {
+                eprintln!("skipping {}: {e}", path.display());
+                unreadable.extend(rel_path.map(|p| format!("{p}/")));
+            }
         } else if name.to_lowercase().ends_with(".epub")
             && let Ok(meta) = fs::metadata(&path)
             && meta.is_file()
-            && let Some(rel_path) = path.strip_prefix(root).ok().and_then(Path::to_str)
+            && let Ok(mtime_ms) = mtime_ms(&meta)
+            && let Some(rel_path) = rel_path
         {
             out.push(Found {
                 rel_path: rel_path.to_owned(),
                 size: meta.len() as i64,
-                mtime_ms: mtime_ms(&meta)?,
+                mtime_ms,
             });
         }
     }

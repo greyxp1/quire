@@ -55,8 +55,7 @@ fn account_row(row: &rusqlite::Row) -> rusqlite::Result<Account> {
     })
 }
 
-/// Adds `name` unless the name is taken, matching case-insensitively. Anyone added while no admin
-/// is left becomes one.
+/// Adds `name` unless the name is taken, matching case-insensitively.
 pub fn create_user(
     conn: &Connection,
     name: &str,
@@ -64,8 +63,7 @@ pub fn create_user(
     admin: bool,
 ) -> rusqlite::Result<Option<Account>> {
     conn.query_row(
-        "INSERT INTO users (name, password_hash, is_admin, created_at)
-         SELECT ?1, ?2, ?3 OR NOT EXISTS (SELECT 1 FROM users WHERE is_admin), ?4 WHERE true
+        "INSERT INTO users (name, password_hash, is_admin, created_at) VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (name) DO NOTHING
          RETURNING id, name, is_admin, created_at",
         params![name, password_hash, admin, now_ms()],
@@ -74,8 +72,8 @@ pub fn create_user(
     .optional()
 }
 
-/// The user called `name` with their password hash, which is None until they have a password.
-pub fn find(conn: &Connection, name: &str) -> rusqlite::Result<Option<(User, Option<String>)>> {
+/// The user called `name` with their password hash.
+pub fn find(conn: &Connection, name: &str) -> rusqlite::Result<Option<(User, String)>> {
     conn.query_row(
         "SELECT id, name, is_admin, password_hash FROM users WHERE name = ?1",
         [name],
@@ -128,7 +126,7 @@ pub fn accounts(conn: &Connection) -> rusqlite::Result<Vec<Account>> {
 /// clean.
 pub fn delete_user(conn: &mut Connection, user: i64) -> rusqlite::Result<bool> {
     let tx = conn.transaction()?;
-    for table in ["sessions", "positions", "days"] {
+    for table in ["sessions", "positions", "days", "states"] {
         tx.execute(&format!("DELETE FROM {table} WHERE user_id = ?1"), [user])?;
     }
     let deleted = tx.execute("DELETE FROM users WHERE id = ?1", [user])? > 0;
@@ -154,8 +152,4 @@ pub fn set_password(
     )?;
     tx.commit()?;
     Ok(found)
-}
-
-pub fn make_admin(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
-    Ok(conn.execute("UPDATE users SET is_admin = 1 WHERE name = ?1", [name])? > 0)
 }

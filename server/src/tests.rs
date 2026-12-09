@@ -1,11 +1,9 @@
 use std::{
     fs::{self, File},
     io::Write,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
-    sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::atomic::{AtomicUsize, Ordering},
     time::{Duration, SystemTime},
 };
 
@@ -38,11 +36,11 @@ impl Test {
         ));
         let books_dir = dir.join("books");
         fs::create_dir_all(&books_dir).unwrap();
-        let app = http::App::new(http::Inner {
-            db: Mutex::new(db::open(&dir.join("data")).unwrap()),
+        let app = http::App::new(
+            db::open(&dir.join("data")).unwrap(),
             books_dir,
-            tz: TimeZone::UTC,
-        });
+            TimeZone::UTC,
+        );
         Self {
             dir,
             router: http::router(app.clone()),
@@ -51,14 +49,14 @@ impl Test {
     }
 
     /// Adds `name` unless they exist.
-    fn add(&self, name: &str, password: &str) {
+    fn add(&self, name: &str, password: &str, admin: bool) {
         let hash = auth::hash_password(password).unwrap();
-        auth::create_user(&books::lock(&self.app.db), name, &hash, false).unwrap();
+        auth::create_user(&books::lock(&self.app.db), name, &hash, admin).unwrap();
     }
 
     /// Signs in as `name` with the password `name`, adding them if needed, and returns the token.
     async fn session(&self, name: &str) -> String {
-        self.add(name, name);
+        self.add(name, name, false);
         self.sign_in(name, name).await["token"]
             .as_str()
             .unwrap()
@@ -123,6 +121,10 @@ impl Test {
             parts.headers,
             to_bytes(body, usize::MAX).await.unwrap(),
         )
+    }
+
+    async fn get(&self, uri: &str, token: &str) -> (StatusCode, HeaderMap, Bytes) {
+        self.send(Method::GET, uri, Some(token), &[], None).await
     }
 
     async fn json(&self, method: Method, uri: &str, token: &str, body: Option<Value>) -> Value {
@@ -212,14 +214,14 @@ async fn requires_a_valid_session() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(
         t.json(Method::GET, "/me", &token, None).await,
-        json!({ "id": 1, "name": "alice", "isAdmin": true })
+        json!({ "id": 1, "name": "alice", "isAdmin": false })
     );
 }
 
 #[tokio::test]
 async fn signs_in_on_several_devices() {
     let t = Test::new();
-    t.add("Alice", "secret");
+    t.add("Alice", "secret", false);
     for (name, password) in [("alice", "wrong"), ("nobody", "secret")] {
         assert_eq!(
             t.status(
@@ -234,7 +236,7 @@ async fn signs_in_on_several_devices() {
     }
     let alice = t.sign_in(" ALICE ", "secret").await;
     assert_eq!(alice["name"], "Alice");
-    assert_eq!(alice["isAdmin"], true);
+    assert_eq!(alice["isAdmin"], false);
     let phone = alice["token"].as_str().unwrap();
     let tablet = t.sign_in("alice", "secret").await;
     let tablet = tablet["token"].as_str().unwrap();
@@ -331,6 +333,7 @@ async fn changes_passwords() {
 #[tokio::test]
 async fn admins_manage_users() {
     let t = Test::new();
+    t.add("admin", "admin", true);
     let admin = t.session("admin").await;
     let bob = t.session("bob").await;
     let bob_tablet = t.session("bob").await;
@@ -474,48 +477,14 @@ fn adds_users_from_the_command_line() {
     run(&["add-user", "bob"], "pw\n").unwrap();
     assert!(run(&["add-user", "Bob"], "pw\n").is_err());
     assert!(run(&["add-user", "carol"], "\n").is_err());
-    assert!(run(&["users", "--admin"], "").is_err());
+    assert!(run(&["set-password", "dave"], "pw\n").is_err());
+    run(&["set-password", "bob"], "new\n").unwrap();
     let conn = db::open(&dir).unwrap();
     let (alice, hash) = auth::find(&conn, "alice").unwrap().unwrap();
-    assert!(alice.is_admin && auth::verify_password("pw", &hash.unwrap()));
-    let (bob, _) = auth::find(&conn, "bob").unwrap().unwrap();
-    assert!(!bob.is_admin);
+    assert!(alice.is_admin && auth::verify_password("pw", &hash));
+    let (bob, hash) = auth::find(&conn, "bob").unwrap().unwrap();
+    assert!(!bob.is_admin && auth::verify_password("new", &hash));
     assert!(auth::find(&conn, "carol").unwrap().is_none());
-}
-
-#[test]
-fn migrates_invite_tokens() {
-    let t = Test::new();
-    let dir = t.dir.join("legacy");
-    fs::create_dir_all(&dir).unwrap();
-    let conn = rusqlite::Connection::open(dir.join("quire.db")).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, token_hash BLOB UNIQUE);
-         INSERT INTO users (id, name, token_hash) VALUES (4, 'alice', x'00');
-         CREATE TABLE positions (user_id INTEGER NOT NULL, book_id TEXT NOT NULL, chapter_index INTEGER NOT NULL, block_index INTEGER NOT NULL, scroll_offset INTEGER NOT NULL, progress REAL NOT NULL, chapter_href TEXT, updated_at INTEGER NOT NULL, PRIMARY KEY (user_id, book_id));
-         INSERT INTO positions VALUES (4, 'b', 1, 2, 3, 0.5, NULL, 9);",
-    )
-    .unwrap();
-    drop(conn);
-    let mut conn = db::open(&dir).unwrap();
-    let (alice, hash) = auth::find(&conn, "Alice").unwrap().unwrap();
-    assert_eq!((alice.id, alice.is_admin, hash), (4, false, None));
-    let position: i64 = conn
-        .query_row(
-            "SELECT chapter_index FROM positions WHERE user_id = 4",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap();
-    assert_eq!(position, 1);
-
-    // Setting a password lets alice sign in, and an admin can be named from the command line.
-    auth::set_password(&mut conn, 4, &auth::hash_password("pw").unwrap(), None).unwrap();
-    assert!(auth::make_admin(&conn, "alice").unwrap());
-    let (alice, hash) = auth::find(&conn, "alice").unwrap().unwrap();
-    assert!(alice.is_admin && auth::verify_password("pw", &hash.unwrap()));
-    drop(conn);
-    db::open(&dir).unwrap();
 }
 
 #[tokio::test]
@@ -538,56 +507,16 @@ async fn scans_books_and_rehashes_edits() {
     assert_eq!(first["author"], "Ann & Boé");
     assert_eq!(first["epubHash"], sha(&fs::read(&path).unwrap()));
     assert_eq!(first["coverHash"], sha(b"cover one"));
+    assert_eq!(first["stateUpdatedAt"], Value::Null);
 
-    let (status, headers, body) = t
-        .send(
-            Method::GET,
-            &format!("/books/{id}/cover"),
-            Some(&token),
-            &[],
-            None,
-        )
-        .await;
+    let (status, headers, body) = t.get(&format!("/books/{id}/cover"), &token).await;
     assert_eq!((status, &body[..]), (StatusCode::OK, &b"cover one"[..]));
     assert_eq!(headers[header::CONTENT_TYPE], "image/png");
-    let cover_tag = headers[header::ETAG].to_str().unwrap().to_owned();
-    let (status, _, _) = t
-        .send(
-            Method::GET,
-            &format!("/books/{id}/cover"),
-            Some(&token),
-            &[(header::IF_NONE_MATCH, &cover_tag)],
-            None,
-        )
-        .await;
-    assert_eq!(status, StatusCode::NOT_MODIFIED);
 
-    let (status, headers, body) = t
-        .send(
-            Method::GET,
-            &format!("/books/{id}/file"),
-            Some(&token),
-            &[],
-            None,
-        )
-        .await;
+    let (status, headers, body) = t.get(&format!("/books/{id}/file"), &token).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, fs::read(&path).unwrap());
-    assert_eq!(
-        headers[header::ETAG],
-        format!("\"{}\"", first["epubHash"].as_str().unwrap())
-    );
-    let file_tag = headers[header::ETAG].to_str().unwrap().to_owned();
-    let (status, _, body) = t
-        .send(
-            Method::GET,
-            &format!("/books/{id}/file"),
-            Some(&token),
-            &[(header::IF_NONE_MATCH, &file_tag)],
-            None,
-        )
-        .await;
-    assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
+    assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string());
 
     // Unchanged files keep their cached metadata.
     books::lock(&t.app.db)
@@ -613,45 +542,94 @@ async fn scans_books_and_rehashes_edits() {
     assert_ne!(second["updatedAt"], first["updatedAt"]);
 
     // Downloads notice edits made since the last listing.
-    write_epub(&path, "Third", b"cover three");
+    write_epub(&path, "Third, which is longer", b"cover three");
     File::options()
         .write(true)
         .open(&path)
         .unwrap()
         .set_modified(SystemTime::now() + Duration::from_secs(10))
         .unwrap();
-    let (status, headers, _) = t
-        .send(
-            Method::GET,
-            &format!("/books/{id}/file"),
-            Some(&token),
-            &[(header::IF_NONE_MATCH, &file_tag)],
-            None,
-        )
-        .await;
+    let (status, headers, body) = t.get(&format!("/books/{id}/file"), &token).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        headers[header::ETAG],
-        format!("\"{}\"", sha(&fs::read(&path).unwrap()))
-    );
+    assert_eq!(body, fs::read(&path).unwrap());
+    assert_eq!(headers[header::CONTENT_LENGTH], body.len().to_string());
+    let (_, _, body) = t.get(&format!("/books/{id}/cover"), &token).await;
+    assert_eq!(&body[..], b"cover three");
 
     fs::remove_file(&path).unwrap();
+    assert_eq!(
+        t.get(&format!("/books/{id}/file"), &token).await.0,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(
         t.json(Method::GET, "/books", &token, None).await["books"],
         json!([])
     );
+}
+
+#[tokio::test]
+async fn keeps_moved_books_and_unreadable_folders() {
+    let t = Test::new();
+    let token = t.session("alice").await;
+    write_epub(&t.book("a.epub"), "A", b"a");
+    write_epub(&t.book("locked/c.epub"), "C", b"c");
+    t.json(Method::GET, "/books", &token, None).await;
+    let id = books::book_id("a.epub");
+    let position = json!({ "chapterIndex": 2, "blockIndex": 0, "offset": 0, "progress": 0.5, "updatedAt": 10 });
+    t.json(
+        Method::PUT,
+        &format!("/books/{id}/state"),
+        &token,
+        Some(json!({ "version": 1, "position": position })),
+    )
+    .await;
+
+    fs::rename(t.book("a.epub"), t.book("shelf/b.epub")).unwrap();
+    let locked = t.app.books_dir.join("locked");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let books = t.json(Method::GET, "/books", &token, None).await["books"].clone();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let names: Vec<_> = books
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| (b["id"].clone(), b["filename"].clone()))
+        .collect();
     assert_eq!(
-        t.send(
+        names,
+        [
+            (json!(books::book_id("locked/c.epub")), json!("c.epub")),
+            (json!(id), json!("b.epub")),
+        ]
+    );
+    let state = t
+        .json(Method::GET, &format!("/books/{id}/state"), &token, None)
+        .await;
+    assert_eq!(state["position"], position);
+    let (status, _, body) = t
+        .send(
             Method::GET,
             &format!("/books/{id}/file"),
             Some(&token),
             &[],
-            None
+            None,
         )
-        .await
-        .0,
-        StatusCode::NOT_FOUND
-    );
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, fs::read(t.book("shelf/b.epub")).unwrap());
+
+    // A different book taking the old path gets its own id.
+    write_epub(&t.book("a.epub"), "New", b"n");
+    let books = t.json(Method::GET, "/books", &token, None).await["books"].clone();
+    let new = books
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["filename"] == "a.epub")
+        .unwrap();
+    assert_eq!(new["title"], "New");
+    assert_ne!(new["id"], json!(id));
+    assert_eq!(books.as_array().unwrap().len(), 3);
 }
 
 #[tokio::test]
@@ -664,7 +642,7 @@ async fn merges_state_idempotently() {
 
     assert_eq!(
         t.json(Method::GET, &uri, &token, None).await,
-        json!({ "version": 1, "position": null, "days": [] })
+        json!({ "version": 1, "position": null, "days": [], "updatedAt": null })
     );
     let position = json!({ "chapterIndex": 3, "blockIndex": 7, "offset": 12, "progress": 0.25, "updatedAt": 200, "chapterHref": "OEBPS/c3.xhtml" });
     let state = json!({
@@ -694,6 +672,12 @@ async fn merges_state_idempotently() {
     );
     assert_eq!(t.json(Method::PUT, &uri, &token, Some(state)).await, merged);
     assert_eq!(t.json(Method::GET, &uri, &token, None).await, merged);
+    let stamp = merged["updatedAt"].as_i64().unwrap();
+    let books = t.json(Method::GET, "/books", &token, None).await;
+    assert_eq!(books["books"][0]["stateUpdatedAt"], stamp);
+    let bob = t.session("bob").await;
+    let books = t.json(Method::GET, "/books", &bob, None).await;
+    assert_eq!(books["books"][0]["stateUpdatedAt"], Value::Null);
 
     // An older position loses, and each day keeps its largest counts.
     let other = json!({
@@ -703,6 +687,7 @@ async fn merges_state_idempotently() {
     });
     let merged = t.json(Method::PUT, &uri, &token, Some(other.clone())).await;
     assert_eq!(merged["position"], position);
+    assert!(merged["updatedAt"].as_i64().unwrap() > stamp);
     assert_eq!(
         merged["days"][1],
         day("2026-12-02T09:00:00Z", "2026-12-02T11:00:00Z", 900, 200, 20)

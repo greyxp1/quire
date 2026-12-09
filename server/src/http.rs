@@ -13,6 +13,7 @@ use jiff::tz::TimeZone;
 use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::Semaphore;
 use tokio_util::io::ReaderStream;
 
 use crate::{
@@ -21,18 +22,29 @@ use crate::{
     state,
 };
 
+// Each Argon2 hash takes 19 MiB, so a burst of sign ins cannot exhaust memory.
+const HASHING: usize = 4;
+
 pub struct Inner {
     pub db: Mutex<Connection>,
     pub books_dir: PathBuf,
-    pub tz: TimeZone,
+    tz: TimeZone,
+    scanning: Mutex<()>,
+    hashing: Semaphore,
 }
 
 #[derive(Clone)]
 pub struct App(Arc<Inner>);
 
 impl App {
-    pub fn new(inner: Inner) -> Self {
-        Self(Arc::new(inner))
+    pub fn new(db: Connection, books_dir: PathBuf, tz: TimeZone) -> Self {
+        Self(Arc::new(Inner {
+            db: Mutex::new(db),
+            books_dir,
+            tz,
+            scanning: Mutex::new(()),
+            hashing: Semaphore::new(HASHING),
+        }))
     }
 
     /// Runs database, password and file work off the async workers.
@@ -44,6 +56,15 @@ impl App {
         tokio::task::spawn_blocking(move || f(&app))
             .await
             .map_err(|e| ApiError::Internal(e.to_string()))?
+    }
+
+    /// Runs password hashing a few at a time.
+    async fn hash<T: Send + 'static>(
+        &self,
+        f: impl FnOnce(&Inner) -> Result<T, ApiError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let _permit = self.hashing.acquire().await?;
+        self.run(f).await
     }
 }
 
@@ -163,9 +184,9 @@ async fn login(
     State(app): State<App>,
     Json(c): Json<Credentials>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
-    app.run(move |app| {
+    app.hash(move |app| {
         let found = auth::find(&lock(&app.db), c.name.trim())?;
-        let Some((user, Some(hash))) = found else {
+        let Some((user, hash)) = found else {
             return Err(ApiError::Unauthorized);
         };
         // Hashing takes a while, so it runs without holding the database.
@@ -232,7 +253,7 @@ async fn reset_password(
     require_admin(&user)?;
     check_password(&body.password)?;
     let found = app
-        .run(move |app| {
+        .hash(move |app| {
             let hash = auth::hash_password(&body.password)?;
             Ok(auth::set_password(&mut lock(&app.db), id, &hash, None)?)
         })
@@ -255,7 +276,7 @@ async fn add_user(
     }
     check_password(&c.password)?;
     let account = app
-        .run(move |app| {
+        .hash(move |app| {
             let hash = auth::hash_password(&c.password)?;
             auth::create_user(&lock(&app.db), &name, &hash, false)?
                 .ok_or(ApiError::Conflict("That name is taken"))
@@ -280,13 +301,10 @@ async fn change_password(
 ) -> Result<StatusCode, ApiError> {
     check_password(&body.new_password)?;
     let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
-    app.run(move |app| {
+    app.hash(move |app| {
         let found = auth::find(&lock(&app.db), &user.name)?;
         // Forbidden rather than Unauthorized, which would read as the session having ended.
-        if !found
-            .and_then(|(_, hash)| hash)
-            .is_some_and(|hash| auth::verify_password(&body.current_password, &hash))
-        {
+        if !found.is_some_and(|(_, hash)| auth::verify_password(&body.current_password, &hash)) {
             return Err(ApiError::Forbidden("Wrong password"));
         }
         let hash = auth::hash_password(&body.new_password)?;
@@ -297,56 +315,44 @@ async fn change_password(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list(State(app): State<App>) -> Result<Response, ApiError> {
+async fn list(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+) -> Result<Response, ApiError> {
     let books = app
-        .run(|app| {
-            books::scan(&app.db, &app.books_dir)?;
-            Ok(books::list(&lock(&app.db))?)
+        .run(move |app| {
+            books::scan(&app.db, &app.scanning, &app.books_dir)?;
+            Ok(books::list(&lock(&app.db), user.id)?)
         })
         .await?;
     Ok(Json(json!({ "books": books })).into_response())
 }
 
-async fn cover(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
-    let book = app
-        .run(move |app| books::current(&app.db, &app.books_dir, &id)?.ok_or(ApiError::NotFound))
+async fn cover(State(app): State<App>, Path(id): Path<String>) -> Result<Response, ApiError> {
+    let (mime, bytes) = app
+        .run(move |app| {
+            books::current(&app.db, &app.books_dir, &id)?.ok_or(ApiError::NotFound)?;
+            books::cover(&lock(&app.db), &id)?.ok_or(ApiError::NotFound)
+        })
         .await?;
-    let cover = book.cover.ok_or(ApiError::NotFound)?;
-    if let Some(unchanged) = not_modified(&headers, &cover.hash) {
-        return Ok(unchanged);
-    }
-    Ok((
-        [
-            (header::CONTENT_TYPE, cover.mime),
-            (header::ETAG, etag(&cover.hash)),
-        ],
-        cover.bytes,
-    )
-        .into_response())
+    Ok(([(header::CONTENT_TYPE, mime)], bytes).into_response())
 }
 
-/// Streams the file so large books never sit in memory.
-async fn file(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    headers: HeaderMap,
-) -> Result<Response, ApiError> {
+/// Streams the file so large books never sit in memory. The length comes from the opened file so
+/// it matches what is sent even when the file changed since it was indexed.
+async fn file(State(app): State<App>, Path(id): Path<String>) -> Result<Response, ApiError> {
     let book = app
         .run(move |app| books::current(&app.db, &app.books_dir, &id)?.ok_or(ApiError::NotFound))
         .await?;
-    if let Some(unchanged) = not_modified(&headers, &book.epub_hash) {
-        return Ok(unchanged);
-    }
-    let file = tokio::fs::File::open(app.books_dir.join(&book.rel_path)).await?;
+    let file = match tokio::fs::File::open(app.books_dir.join(&book.rel_path)).await {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(ApiError::NotFound),
+        file => file?,
+    };
+    let size = file.metadata().await?.len();
     Ok((
         [
             (header::CONTENT_TYPE, "application/epub+zip".to_owned()),
-            (header::CONTENT_LENGTH, book.size.to_string()),
-            (header::ETAG, etag(&book.epub_hash)),
+            (header::CONTENT_LENGTH, size.to_string()),
         ],
         Body::from_stream(ReaderStream::new(file)),
     )
@@ -397,19 +403,4 @@ async fn stats(State(app): State<App>, Path(id): Path<String>) -> Result<Respons
         })
         .await?;
     Ok(Json(json!({ "users": users })).into_response())
-}
-
-fn etag(hash: &str) -> String {
-    format!("\"{hash}\"")
-}
-
-fn not_modified(headers: &HeaderMap, hash: &str) -> Option<Response> {
-    let tag = etag(hash);
-    let matches = headers
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())?
-        .split(',')
-        .map(str::trim)
-        .any(|t| t == "*" || t.trim_start_matches("W/") == tag);
-    matches.then(|| (StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response())
 }

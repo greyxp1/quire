@@ -4,7 +4,7 @@ use jiff::{SignedDuration, Timestamp, tz::TimeZone};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::http::ApiError;
+use crate::{db::now_ms, http::ApiError};
 
 const VERSION: u32 = 1;
 const MIN_WPM: f64 = 30.0;
@@ -19,6 +19,9 @@ pub struct State {
     pub position: Option<Position>,
     #[serde(default)]
     pub days: Vec<Day>,
+    /// When the server last changed this state, as in the book list's `stateUpdatedAt`.
+    #[serde(rename = "updatedAt", default, skip_deserializing)]
+    pub updated_at: Option<i64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +83,13 @@ pub fn load(conn: &Connection, user: i64, book: &str) -> rusqlite::Result<State>
         version: VERSION,
         position,
         days: days(conn, user, book)?,
+        updated_at: conn
+            .query_row(
+                "SELECT updated_at FROM states WHERE user_id = ?1 AND book_id = ?2",
+                params![user, book],
+                |row| row.get(0),
+            )
+            .optional()?,
     })
 }
 
@@ -105,8 +115,9 @@ pub fn merge(
         by_day.insert(key, merged);
     }
     let tx = conn.transaction()?;
+    let mut changed = false;
     if let Some(p) = incoming.position {
-        tx.execute(
+        changed |= tx.execute(
             "INSERT INTO positions (user_id, book_id, chapter_index, block_index, scroll_offset, progress, updated_at, chapter_href)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (user_id, book_id) DO UPDATE SET
@@ -115,7 +126,7 @@ pub fn merge(
                  updated_at = excluded.updated_at, chapter_href = excluded.chapter_href
              WHERE excluded.updated_at > positions.updated_at",
             params![user, book, p.chapter_index, p.block_index, p.offset, p.progress, p.updated_at, p.chapter_href],
-        )?;
+        )? > 0;
     }
     for (key, theirs) in by_day {
         let ours = tx
@@ -127,12 +138,22 @@ pub fn merge(
             .optional()?;
         let d = ours.map_or(theirs, |ours| larger(ours, theirs));
         if Some(d) != ours {
+            changed = true;
             tx.execute(
                 "INSERT OR REPLACE INTO days (user_id, book_id, day, started_at, ended_at, active_ms, reading_ms, words_read, start_chapter, end_chapter)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 params![user, book, key, d.started_at, d.ended_at, d.active_ms, d.reading_ms, d.words_read, d.start_chapter, d.end_chapter],
             )?;
         }
+    }
+    // Stamps only grow, so two changes within a millisecond still look different to clients.
+    if changed {
+        tx.execute(
+            "INSERT INTO states (user_id, book_id, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (user_id, book_id) DO UPDATE SET
+                 updated_at = MAX(excluded.updated_at, states.updated_at + 1)",
+            params![user, book, now_ms()],
+        )?;
     }
     let state = load(&tx, user, book)?;
     tx.commit()?;

@@ -1,16 +1,14 @@
 use std::{fmt::Write, fs, path::Path};
 
-use rusqlite::{Connection, Transaction};
+use rusqlite::Connection;
 
 use crate::Error;
-
-const VERSION: i64 = 1;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
-    password_hash TEXT,
+    password_hash TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
@@ -56,38 +54,21 @@ CREATE TABLE IF NOT EXISTS days (
     end_chapter INTEGER NOT NULL,
     PRIMARY KEY (user_id, book_id, day)
 );
+CREATE TABLE IF NOT EXISTS states (
+    user_id INTEGER NOT NULL,
+    book_id TEXT NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, book_id)
+);
 ";
 
 /// WAL lets the CLI change users while the server is running.
 pub fn open(data_dir: &Path) -> Result<Connection, Error> {
     fs::create_dir_all(data_dir)?;
-    let mut conn = Connection::open(data_dir.join("quire.db"))?;
+    let conn = Connection::open(data_dir.join("quire.db"))?;
     conn.pragma_update_and_check(None, "journal_mode", "wal", |_| Ok(()))?;
-    let tx = conn.transaction()?;
-    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 0 {
-        migrate_tokens(&tx)?;
-    }
-    tx.execute_batch(SCHEMA)?;
-    tx.pragma_update(None, "user_version", VERSION)?;
-    tx.commit()?;
+    conn.execute_batch(SCHEMA)?;
     Ok(conn)
-}
-
-/// Rebuilds users from the invite token layout, keeping ids so reading history stays attached.
-/// They sign in again once they have a password.
-fn migrate_tokens(tx: &Transaction) -> rusqlite::Result<()> {
-    let legacy = tx
-        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'token_hash'")?
-        .exists([])?;
-    if legacy {
-        tx.execute_batch(&format!("ALTER TABLE users RENAME TO old_users; {SCHEMA}"))?;
-        tx.execute(
-            "INSERT INTO users (id, name, created_at) SELECT id, name, ?1 FROM old_users",
-            [now_ms()],
-        )?;
-        tx.execute_batch("DROP TABLE old_users")?;
-    }
-    Ok(())
 }
 
 pub fn now_ms() -> i64 {

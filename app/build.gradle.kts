@@ -24,7 +24,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-            // Signed with the local debug key so release builds install directly.
+            // Signed with ~/.android/debug.keystore, which the KEYSTORE_BASE64 GitHub secret keeps for CI,
+            // so every build updates existing installs.
             signingConfig = signingConfigs.getByName("debug")
         }
     }

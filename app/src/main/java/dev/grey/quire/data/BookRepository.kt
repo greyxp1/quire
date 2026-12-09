@@ -163,6 +163,12 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     suspend fun folderName(folder: String): String = withContext(Dispatchers.IO) {
         val tree = Uri.parse(folder)
         val id = DocumentsContract.getTreeDocumentId(tree)
+        // External storage document IDs are "volume:relative/path".
+        val volume = id.substringBefore(':')
+        val path = id.substringAfter(':', "")
+        if (tree.authority == "com.android.externalstorage.documents" && path.isNotEmpty()) {
+            return@withContext if (volume == "primary") path else "$volume/$path"
+        }
         runCatching {
             context.contentResolver.query(
                 DocumentsContract.buildDocumentUriUsingTree(tree, id),

@@ -175,7 +175,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                 folders.sorted().forEach { folder ->
                     val name by produceState("", folder) { value = repo.folderName(folder) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                         // Picking the folder again grants the write access that sidecars need.
                         if (!remember(folder) { repo.canWrite(folder) }) {
                             TextButton(onClick = { showFolders = false; folderPicker.launch(Uri.parse(folder)) }) { Text("Allow saving") }

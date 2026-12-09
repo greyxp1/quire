@@ -44,6 +44,7 @@ pub struct Book {
 pub struct Entry {
     id: String,
     filename: String,
+    folder: Option<String>,
     title: Option<String>,
     author: Option<String>,
     size: i64,
@@ -155,9 +156,14 @@ pub fn list(conn: &Connection, user: i64) -> rusqlite::Result<Vec<Entry>> {
     )?
     .query_map([user], |row| {
         let rel_path: String = row.get(1)?;
+        let (folder, filename) = match rel_path.rsplit_once('/') {
+            Some((dir, name)) => (Some(dir.to_owned()), name.to_owned()),
+            None => (None, rel_path),
+        };
         Ok(Entry {
             id: row.get(0)?,
-            filename: rel_path.rsplit('/').next().unwrap_or_default().to_owned(),
+            filename,
+            folder,
             title: row.get(2)?,
             author: row.get(3)?,
             size: row.get(4)?,

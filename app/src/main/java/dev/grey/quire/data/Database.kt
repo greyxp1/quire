@@ -46,6 +46,7 @@ data class Book(
     val serverCoverHash: String? = null,
     @ColumnInfo(defaultValue = "0") val stateDirty: Boolean = false,
     val serverStateAt: Long? = null,
+    val folder: String? = null,
 )
 
 /** A server book that is only a cover in the library until it is downloaded. */
@@ -149,6 +150,9 @@ interface BookDao {
 
     @Query("UPDATE books SET serverStateAt = :at WHERE id = :bookId")
     suspend fun setServerStateAt(bookId: Long, at: Long?)
+
+    @Query("UPDATE books SET folder = :folder WHERE id = :bookId")
+    suspend fun setFolder(bookId: Long, folder: String?)
 
     /** Swaps in re-imported content while keeping the book's id, reading state and sessions, and returns the old row. */
     @Transaction
@@ -259,7 +263,7 @@ interface BookDao {
     fun totals(bookId: Long?): Flow<ReadingTotals>
 }
 
-@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 5, exportSchema = false)
+@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 6, exportSchema = false)
 abstract class QuireDatabase : RoomDatabase() {
     abstract fun dao(): BookDao
 }
@@ -292,4 +296,8 @@ val MIGRATION_4_5 = Migration(4, 5) { db ->
     db.execSQL("ALTER TABLE `books` ADD COLUMN `stateDirty` INTEGER NOT NULL DEFAULT 0")
     db.execSQL("ALTER TABLE `books` ADD COLUMN `serverStateAt` INTEGER")
     db.execSQL("UPDATE `books` SET `stateDirty` = 1 WHERE `serverId` IS NOT NULL")
+}
+
+val MIGRATION_5_6 = Migration(5, 6) { db ->
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `folder` TEXT")
 }

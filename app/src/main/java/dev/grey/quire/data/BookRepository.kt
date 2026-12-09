@@ -253,8 +253,17 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             val prefix = "$folder/document/"
             val scan = scan(tree)
             if (scan == null) error = "Could not read a books folder"
-            val plan = planSync(scan?.books, sourced.filter { it.sourceUri!!.startsWith(prefix) })
+            val folderBooks = sourced.filter { it.sourceUri!!.startsWith(prefix) }
+            val plan = planSync(scan?.books, folderBooks)
             plan.removed.forEach { delete(it) }
+            if (scan != null) {
+                val bySource = folderBooks.associateBy { it.sourceUri }
+                for (file in scan.books) {
+                    val book = bySource[file.uri] ?: continue
+                    val dir = folderPath(file.path)
+                    if (book.folder != dir) dao.setFolder(book.id, dir)
+                }
+            }
             val work = plan.added.map { null to it } + plan.updated
             for ((book, file) in work) {
                 if (file in failed || book != null && book.id == openBook) continue
@@ -401,9 +410,10 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         }
         for (entry in entries) {
             val book = books[entry.id] ?: continue
+            if (book.folder != entry.folder) dao.setFolder(book.id, entry.folder)
             if (!book.isRemote && book.serverHash != entry.epubHash && entry.epubHash !in failedDownloads && book.id != openBook) {
                 _syncing.value = true
-                runCatching { fetch(client, book) }.onFailure { if (it is UnreadableEpub) failedDownloads += entry.epubHash }
+                runCatching { fetch(client, book.copy(folder = entry.folder)) }.onFailure { if (it is UnreadableEpub) failedDownloads += entry.epubHash }
             }
             // Only state that changed here or on the server since the last exchange is sent. Undownloaded books
             // only send reading left from a removed download.
@@ -427,6 +437,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
                     addedAt = entry.updatedAt,
                     serverId = entry.id,
                     serverCoverHash = entry.coverHash,
+                    folder = entry.folder,
                 ),
             )
             // A removed download keeps the cover from its EPUB until the server cover changes.
@@ -469,7 +480,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     private suspend fun fetch(client: ServerClient, book: Book) {
         var hash = ""
         copyAndParse("${book.title}.epub", { hash = client.download(book.serverId!!, it) }) { fresh, chapters, toc ->
-            replace(book.id, fresh.copy(serverId = book.serverId, serverHash = hash, serverCoverHash = book.serverCoverHash), chapters, toc)
+            replace(book.id, fresh.copy(serverId = book.serverId, serverHash = hash, serverCoverHash = book.serverCoverHash, folder = book.folder), chapters, toc)
         }
         index(book.id)
     }
@@ -551,7 +562,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
                 ?: error("Could not open the file")
         }
         val id = copyAndParse(file.path.substringAfterLast('/'), copy) { book, chapters, toc ->
-            val fresh = book.copy(sourceUri = file.uri, sourceModifiedAt = file.modifiedAt, sourceSize = file.size)
+            val fresh = book.copy(sourceUri = file.uri, sourceModifiedAt = file.modifiedAt, sourceSize = file.size, folder = folderPath(file.path))
             if (existing == null) {
                 dao.insertBook(fresh, chapters, toc)
             } else {
@@ -638,6 +649,8 @@ class FolderScan(val books: List<SourceFile>, val sidecars: Map<String, SourceFi
 data class SyncPlan(val added: List<SourceFile>, val updated: List<Pair<Book, SourceFile>>, val removed: List<Book>)
 
 fun isEpub(name: String, mime: String?) = mime == "application/epub+zip" || name.endsWith(".epub", ignoreCase = true)
+
+private fun folderPath(path: String) = path.substringBeforeLast('/', "").ifEmpty { null }
 
 /** Matches a folder scan against the books imported from that folder. A failed scan ([files] null) changes nothing. */
 fun planSync(files: List<SourceFile>?, books: List<Book>): SyncPlan {

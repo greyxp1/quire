@@ -1,10 +1,13 @@
 package dev.grey.quire.ui
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -73,11 +77,12 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
+fun LibraryScreen(repo: BookRepository, folder: String?, onFolderChange: (String?) -> Unit, onOpen: (Long) -> Unit) {
     val books by repo.books.collectAsStateWithLifecycle(emptyList())
     val syncing by repo.syncing.collectAsStateWithLifecycle()
     val downloading by repo.downloading.collectAsStateWithLifecycle()
     val server by repo.server.collectAsStateWithLifecycle()
+    val level = remember(books, folder) { libraryLevel(books, folder) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
     var refreshing by remember { mutableStateOf(false) }
@@ -87,6 +92,13 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
     var deleting by remember { mutableStateOf<Book?>(null) }
     // Only the last undownloaded book tapped opens once downloaded.
     var lastTapped by remember { mutableStateOf<Long?>(null) }
+
+    BackHandler(enabled = folder != null) { onFolderChange(parentFolder(folder!!)) }
+    LaunchedEffect(books, folder, syncing) {
+        if (folder != null && level.folders.isEmpty() && level.books.isEmpty() && (books.isNotEmpty() || !syncing)) {
+            onFolderChange(parentFolder(folder))
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
         scope.launch { repo.sync() }
@@ -104,9 +116,24 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Library") },
+                title = {
+                    Text(
+                        folder?.substringAfterLast('/') ?: "Library",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                navigationIcon = {
+                    if (folder != null) {
+                        IconButton(onClick = { onFolderChange(parentFolder(folder)) }) {
+                            Icon(BackIcon, contentDescription = "Back")
+                        }
+                    }
+                },
                 actions = {
-                    IconButton(onClick = { showFolders = true }) { Icon(FolderIcon, contentDescription = "Folders") }
+                    if (folder == null) {
+                        IconButton(onClick = { showFolders = true }) { Icon(FolderIcon, contentDescription = "Folders") }
+                    }
                 },
             )
         },
@@ -131,7 +158,10 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                items(books, key = { it.id }) { book ->
+                items(level.folders, key = { "folder:${it.path}" }) { sub ->
+                    FolderCard(sub, repo, onClick = { onFolderChange(sub.path) })
+                }
+                items(level.books, key = { it.id }) { book ->
                     Box {
                         val open = {
                             if (!book.isRemote) {
@@ -265,6 +295,110 @@ private fun BookCover(book: Book, repo: BookRepository, clickable: Modifier) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+private data class LibraryFolder(val name: String, val path: String, val books: List<Book>)
+
+private data class LibraryLevel(val folders: List<LibraryFolder>, val books: List<Book>)
+
+private fun parentFolder(folder: String) = folder.substringBeforeLast('/', "").ifEmpty { null }
+
+/** Groups [books] into the direct subfolders and books visible at [folder]. */
+private fun libraryLevel(books: List<Book>, folder: String?): LibraryLevel {
+    val prefix = folder?.let { "$it/" } ?: ""
+    val direct = mutableListOf<Book>()
+    val grouped = LinkedHashMap<String, MutableList<Book>>()
+    for (book in books) {
+        val dir = book.folder
+        when {
+            dir == folder -> direct += book
+            dir != null && (folder == null || dir.startsWith(prefix)) -> {
+                val child = dir.removePrefix(prefix).substringBefore('/')
+                grouped.getOrPut(child) { mutableListOf() } += book
+            }
+        }
+    }
+    val folders = grouped.entries
+        .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.key })
+        .map { (name, items) -> LibraryFolder(name, "$prefix$name", items) }
+    return LibraryLevel(folders, direct)
+}
+
+@Composable
+private fun FolderCard(folder: LibraryFolder, repo: BookRepository, onClick: () -> Unit) {
+    val shape = RoundedCornerShape(6.dp)
+    val previews = remember(folder.books) { folder.books.take(4) }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(2f / 3f)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            for (row in 0..1) {
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    for (col in 0..1) {
+                        val book = previews.getOrNull(row * 2 + col)
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(
+                                    if (book != null) MaterialTheme.colorScheme.surfaceContainerHighest
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.35f),
+                                ),
+                        ) {
+                            val cover = book?.let(repo::coverFile)
+                            if (cover != null) {
+                                AsyncImage(
+                                    cover,
+                                    book.title,
+                                    Modifier.fillMaxSize().alpha(if (book.isRemote) 0.6f else 1f),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                folder.name,
+                Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                "${folder.books.size}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface.faded,
+            )
+        }
+    }
+}
+
+private val BackIcon = materialIcon(name = "AutoMirrored.Filled.ArrowBack", autoMirror = true) {
+    materialPath {
+        moveTo(20f, 11f)
+        horizontalLineTo(7.83f)
+        lineToRelative(5.59f, -5.59f)
+        lineTo(12f, 4f)
+        lineToRelative(-8f, 8f)
+        lineToRelative(8f, 8f)
+        lineToRelative(1.41f, -1.41f)
+        lineTo(7.83f, 13f)
+        horizontalLineTo(20f)
+        verticalLineToRelative(-2f)
+        close()
     }
 }
 

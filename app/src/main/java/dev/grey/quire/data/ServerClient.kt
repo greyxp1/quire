@@ -16,6 +16,7 @@ class ServerException(val code: Int, val reason: String?) : IOException(reason ?
 data class ServerBook(
     val id: String,
     val filename: String,
+    val folder: String?,
     val title: String?,
     val author: String?,
     val epubHash: String,
@@ -55,6 +56,7 @@ class ServerClient(url: String, private val token: String? = null) {
         ServerBook(
             id = it.getString("id"),
             filename = it.getString("filename"),
+            folder = it.stringOrNull("folder"),
             title = it.stringOrNull("title"),
             author = it.stringOrNull("author"),
             epubHash = it.getString("epubHash"),

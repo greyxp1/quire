@@ -25,6 +25,7 @@ import dev.grey.quire.data.MIGRATION_1_2
 import dev.grey.quire.data.MIGRATION_2_3
 import dev.grey.quire.data.MIGRATION_3_4
 import dev.grey.quire.data.MIGRATION_4_5
+import dev.grey.quire.data.MIGRATION_5_6
 import dev.grey.quire.data.QuireDatabase
 import dev.grey.quire.data.SettingsStore
 import dev.grey.quire.dictionary.openDictionary
@@ -42,7 +43,9 @@ class QuireApp : Application(), SingletonImageLoader.Factory {
     /** Outlives screens so imports and position saves on exit still complete. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     val database by lazy {
-        Room.databaseBuilder(this, QuireDatabase::class.java, "quire.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5).build()
+        Room.databaseBuilder(this, QuireDatabase::class.java, "quire.db")
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .build()
     }
     val settings by lazy { SettingsStore(this) }
     val books by lazy { BookRepository(this, database.dao(), settings, scope) }
@@ -82,9 +85,10 @@ class MainActivity : ComponentActivity() {
             val settings by app.settings.settings.collectAsStateWithLifecycle()
             QuireTheme(settings) {
                 var openBook by rememberSaveable { mutableStateOf<Long?>(null) }
+                var currentFolder by rememberSaveable { mutableStateOf<String?>(null) }
                 val bookId = openBook
                 if (bookId == null) {
-                    LibraryScreen(app.books, onOpen = { openBook = it })
+                    LibraryScreen(app.books, folder = currentFolder, onFolderChange = { currentFolder = it }, onOpen = { openBook = it })
                 } else {
                     BackHandler { openBook = null }
                     ReaderScreen(bookId, app, settings, onClose = { openBook = null })

@@ -5,8 +5,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
@@ -14,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -40,16 +43,15 @@ private const val DEFAULT_SERVER = "https://greyxp1.root.sx/quire"
 
 private val NAME_KEYBOARD = KeyboardOptions(autoCorrectEnabled = false)
 
+private val SHAPE = RoundedCornerShape(12.dp)
+
 @Composable
 fun ServerSection(repo: BookRepository) {
     val server by repo.server.collectAsStateWithLifecycle()
-    Text(
-        "Server",
-        Modifier.padding(top = 24.dp, bottom = 8.dp),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    server?.let { SignedIn(repo, it) } ?: SignInForm(repo)
+    SectionHeader("Server")
+    Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        server?.let { SignedIn(repo, it) } ?: SignInForm(repo)
+    }
 }
 
 @Composable
@@ -57,20 +59,20 @@ private fun SignedIn(repo: BookRepository, account: ServerAccount) {
     val scope = rememberCoroutineScope()
     var showUsers by remember { mutableStateOf(false) }
     var changingPassword by remember { mutableStateOf(false) }
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(account.user, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                Uri.parse(account.url).run { host.orEmpty() + path.orEmpty().trimEnd('/') },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        TextButton(onClick = { changingPassword = true }) { Text("Password") }
-        if (account.isAdmin) TextButton(onClick = { showUsers = true }) { Text("Users") }
-        TextButton(onClick = { scope.launch { repo.signOut() } }) { Text("Sign out") }
+    Column {
+        Text(account.user, style = MaterialTheme.typography.bodyLarge)
+        Text(
+            Uri.parse(account.url).run { host.orEmpty() + path.orEmpty().trimEnd('/') },
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(onClick = { changingPassword = true }, Modifier.weight(1f), shape = SHAPE) { Text("Password") }
+        if (account.isAdmin) OutlinedButton(onClick = { showUsers = true }, Modifier.weight(1f), shape = SHAPE) { Text("Users") }
+        OutlinedButton(onClick = { scope.launch { repo.signOut() } }, Modifier.weight(1f), shape = SHAPE) { Text("Sign out") }
     }
     if (changingPassword) PasswordDialog(repo) { changingPassword = false }
     if (showUsers) UsersDialog(repo, account.user) { showUsers = false }
@@ -84,29 +86,37 @@ private fun SignInForm(repo: BookRepository) {
     val password = rememberTextFieldState()
     var error by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
-    Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            url,
-            Modifier.fillMaxWidth(),
-            label = { Text("Server") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            lineLimits = TextFieldLineLimits.SingleLine,
-        )
-        OutlinedTextField(name, Modifier.fillMaxWidth(), label = { Text("Name") }, keyboardOptions = NAME_KEYBOARD, lineLimits = TextFieldLineLimits.SingleLine)
-        OutlinedSecureTextField(password, Modifier.fillMaxWidth(), label = { Text("Password") })
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        Button(
-            onClick = {
-                busy = true
-                error = null
-                scope.launch {
-                    error = repo.signIn(url.text.toString(), name.text.toString(), password.text.toString())
-                    busy = false
-                }
-            },
-            enabled = !busy && url.text.isNotBlank() && name.text.isNotBlank() && password.text.isNotEmpty(),
-        ) { Text("Sign in") }
-    }
+    OutlinedTextField(
+        url,
+        Modifier.fillMaxWidth(),
+        label = { Text("Address") },
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+        lineLimits = TextFieldLineLimits.SingleLine,
+        shape = SHAPE,
+    )
+    OutlinedTextField(
+        name,
+        Modifier.fillMaxWidth(),
+        label = { Text("Name") },
+        keyboardOptions = NAME_KEYBOARD,
+        lineLimits = TextFieldLineLimits.SingleLine,
+        shape = SHAPE,
+    )
+    OutlinedSecureTextField(password, Modifier.fillMaxWidth(), label = { Text("Password") }, shape = SHAPE)
+    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+    Button(
+        onClick = {
+            busy = true
+            error = null
+            scope.launch {
+                error = repo.signIn(url.text.toString(), name.text.toString(), password.text.toString())
+                busy = false
+            }
+        },
+        Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        enabled = !busy && url.text.isNotBlank() && name.text.isNotBlank() && password.text.isNotEmpty(),
+        shape = SHAPE,
+    ) { Text("Sign in") }
 }
 
 /** Lets an admin add users, reset passwords and remove anyone but themselves. */

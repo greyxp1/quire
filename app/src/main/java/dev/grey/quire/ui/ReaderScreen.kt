@@ -50,7 +50,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -329,10 +328,9 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
 
 // Kept out of ReaderScreen so reader updates, such as word counts arriving, skip it. Recomposing the
 // sheet cancels drags and flings in its list.
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TocSheet(bookId: Long, controller: ReaderController, current: Position, onDismiss: () -> Unit) {
-    ModalBottomSheet(onDismiss, Modifier.belowStatusBar()) {
+    Sheet(onDismiss) {
         val entries by produceState<List<TocEntry>?>(null) {
             value = controller.toc().ifEmpty {
                 List(controller.chapterCount) { TocEntry(bookId, it, controller.chapterTitle(it), 0, it, null) }

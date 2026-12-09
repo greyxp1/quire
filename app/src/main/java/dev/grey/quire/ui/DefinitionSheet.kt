@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -31,7 +29,6 @@ import kotlinx.coroutines.withContext
 private const val SHOWN_SENSES = 3
 private const val SHOWN_SYNONYMS = 5
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DefinitionSheet(word: String, app: QuireApp, onDismiss: () -> Unit) {
     val definition by produceState<Definition?>(null, word) {
@@ -42,7 +39,7 @@ fun DefinitionSheet(word: String, app: QuireApp, onDismiss: () -> Unit) {
     val base = definition?.groups?.map { it.lemma }?.distinct()?.singleOrNull()?.takeIf { it != headword }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    ModalBottomSheet(onDismiss, Modifier.belowStatusBar()) {
+    Sheet(onDismiss) {
         Column(
             Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),

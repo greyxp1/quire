@@ -15,13 +15,16 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.materialIcon
 import androidx.compose.material.icons.materialPath
 import androidx.compose.material3.AlertDialog
@@ -30,11 +33,11 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -164,8 +167,11 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
 
     if (showFolders) {
         val folders by repo.folders.collectAsStateWithLifecycle()
-        ModalBottomSheet({ showFolders = false }, Modifier.belowStatusBar()) {
-            Column(Modifier.padding(start = 24.dp, end = 12.dp, bottom = 24.dp)) {
+        Sheet({ showFolders = false }) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 12.dp, bottom = 24.dp)) {
+                SectionHeader("Folders") {
+                    TextButton(onClick = { showFolders = false; chooseFolder() }) { Text("Add") }
+                }
                 folders.sorted().forEach { folder ->
                     val name by produceState("", folder) { value = repo.folderName(folder) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -177,7 +183,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                         TextButton(onClick = { scope.launch { repo.removeFolder(folder) } }) { Text("Remove") }
                     }
                 }
-                Button(onClick = { showFolders = false; chooseFolder() }, Modifier.padding(top = 8.dp)) { Text("Add folder") }
+                HorizontalDivider(Modifier.padding(top = 16.dp, end = 12.dp, bottom = 8.dp))
                 ServerSection(repo)
             }
         }
@@ -212,6 +218,15 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                 }) { Text("Delete") }
             },
         )
+    }
+}
+
+/** Keeps headings the same height whether or not they carry an action, so sections line up. */
+@Composable
+fun SectionHeader(title: String, action: @Composable () -> Unit = {}) {
+    Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        action()
     }
 }
 

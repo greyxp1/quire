@@ -1,11 +1,15 @@
 package dev.grey.quire.ui
 
 import android.app.Activity
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -73,9 +77,17 @@ val Libron = FontFamily(
 )
 
 /**
- * Keeps a bottom sheet below the status bar. Otherwise a tall sheet pads its content out from under the bar and the
- * padding shrinks as it is dragged down, so the sheet resizes mid-drag, its anchors move and the drag snaps back and forth.
+ * Opens fully expanded so short sheets never clip their content at half height. It stays below the status bar because
+ * otherwise a tall sheet pads its content out from under the bar and the padding shrinks as it is dragged down, so the
+ * sheet resizes mid-drag, its anchors move and the drag snaps back and forth.
  */
-fun Modifier.belowStatusBar() = statusBarsPadding().displayCutoutPadding()
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun Sheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) = ModalBottomSheet(
+    onDismiss,
+    Modifier.statusBarsPadding().displayCutoutPadding(),
+    rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    content = content,
+)
 
 val Color.faded get() = copy(alpha = alpha * 0.6f)

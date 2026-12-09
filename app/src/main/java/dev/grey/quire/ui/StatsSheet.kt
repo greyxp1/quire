@@ -9,9 +9,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,7 +40,7 @@ private const val PAGE = 30
 /** What the reader knows about the open book at the moment the sheet opens. */
 data class BookOutlook(val bookLeft: String?, val chapterLeft: String?, val wpm: Double, val totalWords: Double?)
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class)
 @Composable
 fun StatsSheet(bookId: Long, repo: BookRepository, outlook: BookOutlook, onDismiss: () -> Unit) {
     val context = LocalContext.current
@@ -62,7 +60,7 @@ fun StatsSheet(bookId: Long, repo: BookRepository, outlook: BookOutlook, onDismi
     }
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
 
-    ModalBottomSheet(onDismiss, Modifier.belowStatusBar()) {
+    Sheet(onDismiss) {
         LazyColumn(state = listState, contentPadding = PaddingValues(start = 24.dp, end = 24.dp, bottom = 32.dp)) {
             item { Heading("This book") }
             outlook.bookLeft?.let { item { Stat("Time left", it) } }

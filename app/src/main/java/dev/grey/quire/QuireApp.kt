@@ -1,46 +1,94 @@
 package dev.grey.quire
 
 import android.app.Application
-import android.content.Context
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.room.Room
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
+import coil3.decode.DataSource
+import coil3.decode.ImageSource
+import coil3.fetch.Fetcher
+import coil3.fetch.SourceFetchResult
+import coil3.key.Keyer
 import dev.grey.quire.data.BookRepository
 import dev.grey.quire.data.MIGRATION_1_2
 import dev.grey.quire.data.MIGRATION_2_3
 import dev.grey.quire.data.QuireDatabase
 import dev.grey.quire.data.SettingsStore
-import dev.grey.quire.dictionary.DictionaryRepository
-import dev.grey.quire.epub.EpubImageFetcher
-import dev.grey.quire.epub.EpubImageKeyer
+import dev.grey.quire.dictionary.openDictionary
+import dev.grey.quire.epub.entryStream
+import dev.grey.quire.ui.LibraryScreen
+import dev.grey.quire.ui.QuireTheme
+import dev.grey.quire.ui.ReaderScreen
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-
-class AppContainer(context: Context) {
-    val database = Room.databaseBuilder(context, QuireDatabase::class.java, "quire.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
-    val settings = SettingsStore(context)
-    val books = BookRepository(context, database.books(), settings)
-    val dictionary = DictionaryRepository(context)
-
-    /** Outlives screens so position saves on exit still complete. */
-    val scope = CoroutineScope(SupervisorJob())
-}
+import okio.Buffer
+import java.util.zip.ZipFile
 
 class QuireApp : Application(), SingletonImageLoader.Factory {
-    lateinit var container: AppContainer
-        private set
+    /** Outlives screens so imports and position saves on exit still complete. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val database by lazy {
+        Room.databaseBuilder(this, QuireDatabase::class.java, "quire.db").addMigrations(MIGRATION_1_2, MIGRATION_2_3).build()
+    }
+    val settings by lazy { SettingsStore(this) }
+    val books by lazy { BookRepository(this, database.dao(), settings, scope) }
+
+    /** Opening copies the database out of the APK, so first use belongs off the main thread. */
+    val dictionary by lazy { openDictionary(this) }
 
     override fun onCreate() {
         super.onCreate()
-        container = AppContainer(this)
-        container.books.resumeIndexing()
+        books.resumeIndexing()
     }
 
     override fun newImageLoader(context: PlatformContext) = ImageLoader.Builder(context)
         .components {
-            add(EpubImageFetcher.Factory())
-            add(EpubImageKeyer())
+            add(Keyer<EpubImage> { data, _ -> "${data.zip.name}!${data.path}" })
+            add(
+                Fetcher.Factory<EpubImage> { data, options, _ ->
+                    Fetcher {
+                        val buffer = data.zip.entryStream(data.path)?.use { Buffer().readFrom(it) } ?: error("Missing image ${data.path}")
+                        SourceFetchResult(ImageSource(buffer, options.fileSystem), null, DataSource.DISK)
+                    }
+                },
+            )
         }
         .build()
+}
+
+/** An image inside an open EPUB, read straight from the zip on demand. */
+data class EpubImage(val zip: ZipFile, val path: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        val app = application as QuireApp
+        setContent {
+            val settings by app.settings.settings.collectAsStateWithLifecycle(null)
+            val current = settings ?: return@setContent
+            QuireTheme(current) {
+                var openBook by rememberSaveable { mutableStateOf<Long?>(null) }
+                val bookId = openBook
+                if (bookId == null) {
+                    LibraryScreen(app.books, onOpen = { openBook = it })
+                } else {
+                    BackHandler { openBook = null }
+                    ReaderScreen(bookId, app, current, onClose = { openBook = null })
+                }
+            }
+        }
+    }
 }

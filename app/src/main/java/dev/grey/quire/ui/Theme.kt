@@ -22,11 +22,7 @@ import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.core.view.WindowCompat
 import dev.grey.quire.R
-import dev.grey.quire.data.FONT_LIBRON
-import dev.grey.quire.data.FONT_LITERATA
-import dev.grey.quire.data.FONT_MONO
-import dev.grey.quire.data.FONT_SANS
-import dev.grey.quire.data.FONT_SERIF
+import dev.grey.quire.data.BuiltInFont
 import dev.grey.quire.data.ReaderSettings
 import dev.grey.quire.data.SettingsStore
 
@@ -76,13 +72,13 @@ fun QuireTheme(settings: ReaderSettings, content: @Composable () -> Unit) {
 @Composable
 fun rememberFontFamily(store: SettingsStore, font: String): FontFamily {
     return remember(font) {
-        when (font) {
-            FONT_LIBRON -> Libron
-            FONT_LITERATA -> Literata
-            FONT_SERIF -> FontFamily.Serif
-            FONT_SANS -> FontFamily.SansSerif
-            FONT_MONO -> FontFamily.Monospace
-            else -> store.typeface(font)?.let(::stylesOf) ?: FontFamily.Serif
+        when (BuiltInFont.entries.firstOrNull { it.key == font }) {
+            BuiltInFont.Libron -> Libron
+            BuiltInFont.Literata -> Literata
+            BuiltInFont.Serif -> FontFamily.Serif
+            BuiltInFont.Sans -> FontFamily.SansSerif
+            BuiltInFont.Mono -> FontFamily.Monospace
+            null -> store.typeface(font)?.let(::stylesOf) ?: FontFamily.Serif
         }
     }
 }
@@ -109,18 +105,14 @@ private class StyledFont(val base: Typeface, override val weight: FontWeight, ov
     }
 }
 
-private val Libron = FontFamily(
-    Font(R.font.libron_regular),
-    Font(R.font.libron_italic, style = FontStyle.Italic),
-    Font(R.font.libron_bold, FontWeight.Bold),
-    Font(R.font.libron_bold_italic, FontWeight.Bold, FontStyle.Italic),
+private fun bundled(regular: Int, italic: Int, bold: Int, boldItalic: Int) = FontFamily(
+    Font(regular),
+    Font(italic, style = FontStyle.Italic),
+    Font(bold, FontWeight.Bold),
+    Font(boldItalic, FontWeight.Bold, FontStyle.Italic),
 )
 
-private val Literata = FontFamily(
-    Font(R.font.literata_regular),
-    Font(R.font.literata_italic, style = FontStyle.Italic),
-    Font(R.font.literata_bold, FontWeight.Bold),
-    Font(R.font.literata_bold_italic, FontWeight.Bold, FontStyle.Italic),
-)
+private val Libron = bundled(R.font.libron_regular, R.font.libron_italic, R.font.libron_bold, R.font.libron_bold_italic)
+private val Literata = bundled(R.font.literata_regular, R.font.literata_italic, R.font.literata_bold, R.font.literata_bold_italic)
 
 val Color.faded get() = copy(alpha = alpha * 0.6f)

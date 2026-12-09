@@ -8,10 +8,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import dev.grey.quire.data.Book
 import dev.grey.quire.data.BookRepository
-import dev.grey.quire.data.ChapterRef
-import dev.grey.quire.data.ChapterStat
+import dev.grey.quire.data.Chapter
 import dev.grey.quire.data.ReadingSession
-import dev.grey.quire.data.SessionDao
 import dev.grey.quire.data.SpeedSample
 import dev.grey.quire.data.TocEntry
 import dev.grey.quire.epub.ParsedChapter
@@ -53,7 +51,6 @@ private const val WORDS_PER_BYTE = 1.0 / 6
 class ReaderController(
     private val bookId: Long,
     private val repo: BookRepository,
-    private val sessions: SessionDao,
     private val scope: CoroutineScope,
     private val saveScope: CoroutineScope,
 ) {
@@ -68,8 +65,9 @@ class ReaderController(
         private set
     val history = mutableStateListOf<Position>()
 
-    private var chapters: List<ChapterRef> = emptyList()
-    private var stats by mutableStateOf<List<ChapterStat>>(emptyList())
+    // Hrefs and titles stay as opened while [stats] follows word counting.
+    private var chapters: List<Chapter> = emptyList()
+    private var stats by mutableStateOf<List<Chapter>>(emptyList())
     private val cache = LruCache<Int, ParsedChapter>(CACHE_CHAPTERS)
     private val loading = HashMap<Int, Deferred<ParsedChapter>>()
     private var extending = false
@@ -89,17 +87,14 @@ class ReaderController(
 
     fun open() = scope.launch {
         val b = repo.dao.book(bookId) ?: return@launch
-        withContext(Dispatchers.IO) {
-            zip = ZipFile(repo.bookFile(b))
-            chapters = repo.dao.chapterRefs(bookId)
-        }
+        val chapterFlow = repo.dao.chapters(bookId)
+        chapters = chapterFlow.first()
         if (chapters.isEmpty()) return@launch
+        zip = withContext(Dispatchers.IO) { ZipFile(repo.bookFile(b)) }
         // Stats load before the book shows so reading positions map to words from the start.
-        val statsFlow = repo.dao.chapterStats(bookId)
-        val firstStats = async { statsFlow.first() }
+        stats = chapters
+        launch { chapterFlow.collect { stats = it } }
         val chapter = chapter(b.chapterIndex.coerceIn(chapters.indices))
-        stats = firstStats.await()
-        launch { statsFlow.collect { stats = it } }
         initial = Position(chapter.index, b.blockIndex.coerceIn(0, chapter.blocks.lastIndex), b.scrollOffset)
         window = listOf(chapter)
         book = b
@@ -310,7 +305,7 @@ class ReaderController(
             writes.withLock {
                 // Sessions are keyed by start time here so their row id never crosses threads.
                 val id = sessionIds[updated.startedAt] ?: 0L
-                val inserted = sessions.upsert(updated.copy(id = id))
+                val inserted = repo.dao.upsert(updated.copy(id = id))
                 if (id == 0L) sessionIds[updated.startedAt] = inserted
             }
         }
@@ -320,8 +315,8 @@ class ReaderController(
     private fun loadSpeed() = scope.launch {
         writes.withLock {
             val exclude = session?.let { sessionIds[it.startedAt] } ?: 0L
-            bookSpeed = sessions.bookSpeed(bookId, exclude, SPEED_SAMPLES)
-            allSpeed = sessions.speed(exclude, SPEED_SAMPLES)
+            bookSpeed = repo.dao.speed(bookId, exclude, SPEED_SAMPLES)
+            allSpeed = repo.dao.speed(null, exclude, SPEED_SAMPLES)
         }
     }
 }

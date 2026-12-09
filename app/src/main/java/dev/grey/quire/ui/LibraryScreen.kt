@@ -173,7 +173,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
             confirmButton = {
                 TextButton(
                     onClick = {
-                        scope.launch { repo.rename(book.id, title.trim()) }
+                        scope.launch { repo.dao.rename(book.id, title.trim()) }
                         renaming = null
                     },
                     enabled = title.isNotBlank(),

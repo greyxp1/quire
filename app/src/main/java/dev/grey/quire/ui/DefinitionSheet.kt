@@ -21,19 +21,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
+import dev.grey.quire.QuireApp
 import dev.grey.quire.dictionary.Definition
-import dev.grey.quire.dictionary.DictionaryRepository
 import dev.grey.quire.dictionary.SenseGroup
 import dev.grey.quire.dictionary.normalizeWord
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val SHOWN_SENSES = 3
 private const val SHOWN_SYNONYMS = 5
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DefinitionSheet(word: String, dictionary: DictionaryRepository, onDismiss: () -> Unit) {
+fun DefinitionSheet(word: String, app: QuireApp, onDismiss: () -> Unit) {
     val definition by produceState<Definition?>(null, word) {
-        value = runCatching { dictionary.lookup(word) }.getOrElse { Definition(word, emptyList()) }
+        value = runCatching { withContext(Dispatchers.IO) { app.dictionary.lookup(word) } }.getOrElse { Definition(word, emptyList()) }
     }
     val headword = normalizeWord(word).ifEmpty { word }
     // An inflection with a single base form names it once in the heading instead of on every group.
@@ -59,7 +61,7 @@ private fun Group(group: SenseGroup, lemma: String?) {
     val muted = MaterialTheme.colorScheme.onSurfaceVariant
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            if (lemma != null) "${group.pos.label} ($lemma)" else group.pos.label,
+            if (lemma != null) "${group.pos.name} ($lemma)" else group.pos.name,
             style = MaterialTheme.typography.labelLarge,
             color = muted,
         )

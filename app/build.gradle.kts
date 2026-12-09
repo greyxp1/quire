@@ -1,8 +1,7 @@
 plugins {
-    alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.compose)
-    alias(libs.plugins.ksp)
-    alias(libs.plugins.room)
+    id("com.android.application") version "9.5.1"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
+    id("com.google.devtools.ksp") version "2.3.13"
 }
 
 android {
@@ -35,23 +34,19 @@ android {
     }
 }
 
-room {
-    schemaDirectory("$projectDir/schemas")
-}
-
 dependencies {
-    implementation(platform(libs.compose.bom))
-    implementation(libs.activity.compose)
-    implementation(libs.compose.foundation)
-    implementation(libs.compose.material3)
-    implementation(libs.compose.material.icons)
-    implementation(libs.lifecycle.runtime.compose)
-    implementation(libs.datastore.preferences)
-    implementation(libs.room.runtime)
-    ksp(libs.room.compiler)
-    implementation(libs.coil.compose)
+    val room = "2.8.5"
+    implementation(platform("androidx.compose:compose-bom:2026.09.00"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.0")
+    implementation("androidx.datastore:datastore-preferences:1.3.0")
+    implementation("androidx.room:room-runtime:$room")
+    ksp("androidx.room:room-compiler:$room")
+    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
 
-    testImplementation(libs.junit)
-    testImplementation(libs.kxml2)
-    testImplementation(libs.sqlite.jdbc)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("net.sf.kxml:kxml2:2.3.0")
+    testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
 }

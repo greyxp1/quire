@@ -4,28 +4,18 @@ import org.junit.AfterClass
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.sql.Connection
 import java.sql.DriverManager
 
 /** Runs the app's lookup over the bundled dictionary.db with the same SQL. */
 class DictionaryTest {
-    private class JdbcLexicon(private val db: Connection) : Lexicon {
-        override fun senses(word: String) = db.prepareStatement(SENSES_SQL).use { s ->
-            s.setString(1, word)
-            s.executeQuery().use { r ->
-                buildList { while (r.next()) add(SenseRow(r.getString(1), r.getString(2), r.getString(3), r.getString(4))) }
-            }
-        }
-
-        override fun exceptions(form: String) = db.prepareStatement(EXCEPTIONS_SQL).use { s ->
-            s.setString(1, form)
-            s.executeQuery().use { r -> buildList { while (r.next()) add(r.getString(1) to r.getString(2)) } }
-        }
-    }
-
     companion object {
         private val db = DriverManager.getConnection("jdbc:sqlite:src/main/assets/dictionary.db?open_mode=1")
-        private val dictionary = Dictionary(JdbcLexicon(db))
+        private val dictionary = Dictionary { sql, arg ->
+            db.prepareStatement(sql).use { s ->
+                s.setString(1, arg)
+                s.executeQuery().use { r -> buildList { while (r.next()) add(List(r.metaData.columnCount) { r.getString(it + 1) }) } }
+            }
+        }
 
         @JvmStatic
         @AfterClass

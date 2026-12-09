@@ -1,13 +1,18 @@
 package dev.grey.quire.dictionary
 
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.io.DataInputStream
+import java.io.File
+import java.io.InputStream
 import java.text.Normalizer
 import java.util.Locale
 
-enum class PartOfSpeech(val code: String, val label: String) {
-    Noun("n", "Noun"),
-    Verb("v", "Verb"),
-    Adjective("a", "Adjective"),
-    Adverb("r", "Adverb"),
+enum class PartOfSpeech(val code: String) {
+    Noun("n"),
+    Verb("v"),
+    Adjective("a"),
+    Adverb("r"),
 }
 
 data class Sense(val definition: String, val example: String?, val synonyms: List<String>)
@@ -16,22 +21,6 @@ data class Sense(val definition: String, val example: String?, val synonyms: Lis
 data class SenseGroup(val pos: PartOfSpeech, val lemma: String, val senses: List<Sense>)
 
 data class Definition(val word: String, val groups: List<SenseGroup>)
-
-/** One sense row as stored in dictionary.db. */
-data class SenseRow(val pos: String, val definition: String, val example: String, val synonyms: String)
-
-const val SENSES_SQL =
-    "SELECT w.pos, s.definition, s.example, s.synonyms FROM words w JOIN synsets s ON s.id = w.synset WHERE w.word = ? ORDER BY w.pos, w.rank"
-const val EXCEPTIONS_SQL = "SELECT pos, lemma FROM exceptions WHERE form = ?"
-
-/** Raw dictionary.db queries, so the same lookup runs on Android and in JVM tests. */
-interface Lexicon {
-    /** Runs [SENSES_SQL]. */
-    fun senses(word: String): List<SenseRow>
-
-    /** Runs [EXCEPTIONS_SQL] and returns part of speech code to base form pairs. */
-    fun exceptions(form: String): List<Pair<String, String>>
-}
 
 private val accents = Regex("\\p{M}+")
 
@@ -87,7 +76,12 @@ internal fun adjectiveForms(word: String): List<String> = buildList {
     if (stem.endsWith("al")) add(stem.dropLast(2))
 }
 
-class Dictionary(private val lexicon: Lexicon) {
+private const val SENSES_SQL =
+    "SELECT w.pos, s.definition, s.example, s.synonyms FROM words w JOIN synsets s ON s.id = w.synset WHERE w.word = ? ORDER BY w.pos, w.rank"
+private const val EXCEPTIONS_SQL = "SELECT pos, lemma FROM exceptions WHERE form = ?"
+
+/** Looks words up in dictionary.db through [query], which runs SQL with one argument and returns each row's columns. */
+class Dictionary(private val query: (sql: String, arg: String) -> List<List<String>>) {
     /**
      * Finds [raw] as written plus its base forms: WordNet's irregular forms apply to every part
      * of speech, and suffix rules only fill parts of speech the word itself lacks.
@@ -97,17 +91,23 @@ class Dictionary(private val lexicon: Lexicon) {
         if (word.isEmpty()) return Definition(raw, emptyList())
         val groups = ArrayList<SenseGroup>()
         fun add(lemma: String, pos: PartOfSpeech? = null): Boolean {
-            val rows = lexicon.senses(lemma).filter { pos == null || it.pos == pos.code }
-            val found = rows.groupBy { it.pos }.mapNotNull { (code, list) ->
+            val rows = query(SENSES_SQL, lemma).filter { pos == null || it[0] == pos.code }
+            val found = rows.groupBy { it[0] }.mapNotNull { (code, list) ->
                 val p = PartOfSpeech.entries.firstOrNull { it.code == code } ?: return@mapNotNull null
                 if (groups.any { it.pos == p && it.lemma == lemma }) return@mapNotNull null
-                SenseGroup(p, lemma, list.map { it.toSense(lemma) })
+                SenseGroup(
+                    p,
+                    lemma,
+                    list.map { (_, definition, example, synonyms) ->
+                        Sense(definition, example.ifBlank { null }, synonyms.split(", ").filter { it.isNotBlank() && !it.equals(lemma, ignoreCase = true) })
+                    },
+                )
             }
             groups += found
             return found.isNotEmpty()
         }
         add(word)
-        for ((code, lemma) in lexicon.exceptions(word)) {
+        for ((code, lemma) in query(EXCEPTIONS_SQL, word)) {
             PartOfSpeech.entries.firstOrNull { it.code == code }?.let { add(lemma, it) }
         }
         for (pos in PartOfSpeech.entries) {
@@ -119,10 +119,32 @@ class Dictionary(private val lexicon: Lexicon) {
         // WordNet ranks senses by frequency, so the part of speech with more senses usually leads.
         return Definition(word, groups.sortedByDescending { it.senses.size })
     }
+}
 
-    private fun SenseRow.toSense(lemma: String) = Sense(
-        definition,
-        example.ifBlank { null },
-        synonyms.split(", ").filter { it.isNotBlank() && !it.equals(lemma, ignoreCase = true) },
-    )
+private const val ASSET = "dictionary.db"
+
+// The SQLite header holds the builder's content version (user_version), so a changed header
+// means the bundled dictionary was rebuilt.
+private const val HEADER_BYTES = 100
+
+/** Opens the bundled read-only dictionary, first copying it out of the APK when that copy is missing or outdated. */
+fun openDictionary(context: Context): Dictionary {
+    val file = File(context.noBackupFilesDir, ASSET)
+    fun header(input: InputStream) = ByteArray(HEADER_BYTES).also(DataInputStream(input)::readFully)
+    val bundled = context.assets.open(ASSET).use(::header)
+    val current = file.takeIf { it.length() >= HEADER_BYTES }?.inputStream()?.use(::header)
+    if (!bundled.contentEquals(current)) {
+        val temp = File(file.path + ".tmp")
+        context.assets.open(ASSET).use { input -> temp.outputStream().use(input::copyTo) }
+        check(temp.renameTo(file)) { "Could not install the dictionary" }
+    }
+    val db = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS)
+    return Dictionary { sql, arg ->
+        db.rawQuery(sql, arrayOf(arg)).use { c ->
+            List(c.count) {
+                c.moveToNext()
+                List(c.columnCount, c::getString)
+            }
+        }
+    }
 }

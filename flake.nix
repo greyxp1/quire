@@ -22,8 +22,8 @@
   in {
     packages.${system} = {
       # Regenerate app/src/main/assets/dictionary.db from this output after changing the builder.
-      dictionary = pkgs.runCommand "dictionary.db" {nativeBuildInputs = [pkgs.python3];} ''
-        python3 ${./tools/build_dictionary.py} ${pkgs.wordnet}/dict $out
+      dictionary = pkgs.runCommand "dictionary.db" {nativeBuildInputs = [pkgs.kotlin pkgs.sqlite];} ''
+        HOME=$TMPDIR kotlin ${./tools/dictionary.main.kts} ${pkgs.wordnet}/dict | sqlite3 -bail $out
       '';
 
       # Copy into app/src/main/res/font after updating nixpkgs or Libron.
@@ -44,7 +44,7 @@
     };
 
     devShells.${system}.default = pkgs.mkShell {
-      packages = [pkgs.jdk21 android.androidsdk];
+      packages = [pkgs.jdk21 pkgs.gradle_9 android.androidsdk];
       ANDROID_HOME = sdk;
       JAVA_HOME = pkgs.jdk21.home;
       GRADLE_OPTS = "-Dorg.gradle.project.android.aapt2FromMavenOverride=${sdk}/build-tools/${buildTools}/aapt2";

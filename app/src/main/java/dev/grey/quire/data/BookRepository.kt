@@ -28,7 +28,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
 
-class BookRepository(private val context: Context, val dao: BookDao, private val settings: SettingsStore) {
+class BookRepository(private val context: Context, val dao: BookDao, private val settings: SettingsStore, private val scope: CoroutineScope) {
     private val booksDir = File(context.filesDir, "books").apply { mkdirs() }
     private val coversDir = File(context.filesDir, "covers").apply { mkdirs() }
 
@@ -44,8 +44,6 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             CoroutineExceptionHandler { _, _ -> },
     )
 
-    // Syncs outlive the screen that asked for them so leaving the library never cuts an import short.
-    private val syncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val syncLock = Mutex()
     private val syncRequests = AtomicLong()
     private var syncedThrough = 0L
@@ -65,7 +63,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     fun coverFile(book: Book) = book.coverFile?.let { File(coversDir, it) }
 
-    suspend fun import(uri: Uri): Long = copyAndParse(uri, { displayName(uri) }) { book, chapters, toc ->
+    suspend fun import(uri: Uri): Long = copyAndParse(uri, { context.displayName(uri) }) { book, chapters, toc ->
         dao.insertBook(book, chapters, toc)
     }.also(::index)
 
@@ -114,8 +112,6 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         }
     }
 
-    suspend fun rename(id: Long, title: String) = dao.rename(id, title)
-
     suspend fun delete(book: Book) = withContext(Dispatchers.IO) {
         dao.delete(book.id)
         deleteFiles(book)
@@ -151,11 +147,12 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     /**
      * Brings the library in line with the watched folders. Calls made while a sync runs share the next
-     * one, so a burst of resumes and refreshes scans once more at most.
+     * one, so a burst of resumes and refreshes scans once more at most. Syncs run in the app scope so leaving the
+     * library never cuts an import short.
      */
     suspend fun sync() {
         val ticket = syncRequests.incrementAndGet()
-        syncScope.launch {
+        scope.launch {
             syncLock.withLock {
                 if (syncedThrough >= ticket) return@withLock
                 val start = syncRequests.get()
@@ -231,21 +228,15 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     private fun index(bookId: Long) {
         indexer.launch {
             val book = dao.book(bookId) ?: return@launch
-            val pending = dao.unindexedChapters(bookId)
+            val pending = dao.chapters(bookId).first().filter { it.wordCount == null }
             ZipFile(bookFile(book)).use { zip ->
                 pending.chunked(32).forEach { batch ->
-                    val counts = batch.map { it to (zip.entryStream(it.href)?.use(::countWords) ?: 0) }
-                    dao.setWordCounts(bookId, counts)
+                    dao.setWordCounts(batch.map { it.copy(wordCount = zip.entryStream(it.href)?.use(::countWords) ?: 0) })
                 }
             }
             dao.finishIndexing(bookId)
         }
     }
-
-    private fun displayName(uri: Uri): String? =
-        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
 
     private companion object {
         val SCAN_COLUMNS = arrayOf(
@@ -256,4 +247,48 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             Document.COLUMN_SIZE,
         )
     }
+}
+
+fun Context.displayName(uri: Uri): String? =
+    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+
+/** An EPUB found in a watched folder. */
+data class SourceFile(val uri: String, val name: String, val modifiedAt: Long, val size: Long)
+
+data class SyncPlan(val added: List<SourceFile>, val updated: List<Pair<Book, SourceFile>>, val removed: List<Book>)
+
+fun isEpub(name: String, mime: String?) = mime == "application/epub+zip" || name.endsWith(".epub", ignoreCase = true)
+
+/** Matches a folder scan against the books imported from that folder. A failed scan ([files] null) changes nothing. */
+fun planSync(files: List<SourceFile>?, books: List<Book>): SyncPlan {
+    if (files == null) return SyncPlan(emptyList(), emptyList(), emptyList())
+    val bySource = books.associateBy { it.sourceUri }
+    val found = files.mapTo(HashSet()) { it.uri }
+    return SyncPlan(
+        added = files.filter { it.uri !in bySource },
+        updated = files.mapNotNull { file ->
+            bySource[file.uri]?.takeIf { it.sourceModifiedAt != file.modifiedAt || it.sourceSize != file.size }?.let { it to file }
+        },
+        removed = books.filter { it.sourceUri !in found },
+    )
+}
+
+/**
+ * Carries this book's identity, title and reading state over to a re-imported [fresh] copy. Progress is
+ * rescaled by size since updated books usually only gain chapters, and a position past the new last
+ * chapter moves to its start. The reader clamps block indices when it opens the chapter.
+ */
+fun Book.updatedFrom(fresh: Book, oldBytes: Long, newBytes: Long): Book {
+    val last = fresh.chapterCount - 1
+    val clamped = chapterIndex > last
+    return fresh.copy(
+        id = id,
+        title = title,
+        chapterIndex = chapterIndex.coerceAtMost(last),
+        blockIndex = if (clamped) 0 else blockIndex,
+        scrollOffset = if (clamped) 0 else scrollOffset,
+        progress = if (newBytes > 0) (progress * oldBytes / newBytes).coerceIn(0f, 1f) else 0f,
+        addedAt = addedAt,
+        lastReadAt = lastReadAt,
+    )
 }

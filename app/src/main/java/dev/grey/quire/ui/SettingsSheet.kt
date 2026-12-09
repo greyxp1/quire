@@ -28,11 +28,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.grey.quire.data.FONT_LIBRON
-import dev.grey.quire.data.FONT_LITERATA
-import dev.grey.quire.data.FONT_MONO
-import dev.grey.quire.data.FONT_SANS
-import dev.grey.quire.data.FONT_SERIF
+import dev.grey.quire.data.BuiltInFont
 import dev.grey.quire.data.ReaderSettings
 import dev.grey.quire.data.SettingsStore
 import dev.grey.quire.data.StatusItem
@@ -67,7 +63,7 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
                     FilterChip(
                         selected = settings.theme == preset && settings.customBackground.isEmpty() && settings.customText.isEmpty(),
                         onClick = { update(settings.copy(theme = preset, customBackground = "", customText = "")) },
-                        label = { Text(preset.label) },
+                        label = { Text(preset.name) },
                     )
                 }
             }
@@ -78,7 +74,7 @@ fun SettingsSheet(store: SettingsStore, settings: ReaderSettings, onDismiss: () 
 
             Label("Font")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                (listOf(FONT_LIBRON to "Libron", FONT_LITERATA to "Literata", FONT_SERIF to "Serif", FONT_SANS to "Sans", FONT_MONO to "Mono") + fonts.map { it to it.substringBeforeLast('.') })
+                (BuiltInFont.entries.map { it.key to it.name } + fonts.map { it to it.substringBeforeLast('.') })
                     .forEach { (font, label) ->
                         FilterChip(selected = settings.font == font, onClick = { update(settings.copy(font = font)) }, label = { Text(label) })
                     }

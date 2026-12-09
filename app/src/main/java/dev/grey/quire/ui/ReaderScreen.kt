@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.icu.text.BreakIterator
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.background
@@ -93,26 +94,28 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import coil3.compose.AsyncImage
-import dev.grey.quire.AppContainer
+import dev.grey.quire.EpubImage
+import dev.grey.quire.QuireApp
 import dev.grey.quire.data.ReaderSettings
 import dev.grey.quire.data.StatusItem
 import dev.grey.quire.data.TocEntry
-import dev.grey.quire.epub.EpubImage
 import dev.grey.quire.epub.LINK_TAG
 import dev.grey.quire.epub.ReaderBlock
 import dev.grey.quire.stats.formatMinutes
 import dev.grey.quire.stats.minutesLeft
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 import java.util.zip.ZipFile
 
 private const val SAVE_DELAY_MS = 600L
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
-fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings, onClose: () -> Unit) {
+fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val controller = remember(bookId) { ReaderController(bookId, container.books, container.database.sessions(), scope, container.scope) }
+    val controller = remember(bookId) { ReaderController(bookId, app.books, scope, app.scope) }
     DisposableEffect(controller) {
         controller.open()
         onDispose { controller.close() }
@@ -123,7 +126,7 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
     var showSettings by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<WordSelection?>(null) }
-    LaunchedEffect(Unit) { runCatching { container.dictionary.prepare() } }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { app.dictionary } } }
 
     val view = LocalView.current
     DisposableEffect(overlay) {
@@ -162,17 +165,13 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
         }
     }
     LaunchedEffect(listState) { snapshotFlow { position }.collect { it?.let(controller::onPosition) } }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { controller.resumeReading(position ?: controller.initial) }
-    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) {
+    fun leave() {
         position?.let(controller::save)
         controller.pauseReading(position ?: controller.initial)
     }
-    DisposableEffect(controller) {
-        onDispose {
-            position?.let(controller::save)
-            controller.pauseReading(position ?: controller.initial)
-        }
-    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { controller.resumeReading(position ?: controller.initial) }
+    LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { leave() }
+    DisposableEffect(controller) { onDispose { leave() } }
     LaunchedEffect(controller.scrollRequest) {
         val target = controller.scrollRequest ?: return@LaunchedEffect
         controller.indexOf(target)?.let { listState.scrollToItem(it, target.offset) }
@@ -193,7 +192,7 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
     }
 
     val fg = settings.text
-    val fontFamily = rememberFontFamily(container.settings, settings.font)
+    val fontFamily = rememberFontFamily(app.settings, settings.font)
     val style = remember(settings, fontFamily) {
         TextStyle(
             color = fg,
@@ -355,15 +354,15 @@ fun ReaderScreen(bookId: Long, container: AppContainer, settings: ReaderSettings
         }
     }
 
-    if (showSettings) SettingsSheet(container.settings, settings, onDismiss = { showSettings = false })
+    if (showSettings) SettingsSheet(app.settings, settings, onDismiss = { showSettings = false })
 
     if (showStats) {
-        StatsSheet(bookId, container.database.sessions(), BookOutlook(bookLeft, chapterLeft, wpm, controller.totalWords)) {
+        StatsSheet(bookId, app.books.dao, BookOutlook(bookLeft, chapterLeft, wpm, controller.totalWords)) {
             showStats = false
         }
     }
 
-    selection?.let { DefinitionSheet(it.word, container.dictionary) { selection = null } }
+    selection?.let { DefinitionSheet(it.word, app) { selection = null } }
 }
 
 @Composable
@@ -465,4 +464,18 @@ private fun ReaderText(
         style = style,
         onTextLayout = { layout = it },
     )
+}
+
+/** A word picked from reader text. */
+data class WordSelection(val word: String, val chapter: Int, val block: Int, val range: TextRange)
+
+fun wordAt(text: String, offset: Int, chapter: Int, block: Int): WordSelection? {
+    if (text.isEmpty()) return null
+    val at = offset.coerceIn(0, text.length - 1)
+    val words = BreakIterator.getWordInstance().apply { setText(text) }
+    val end = words.following(at).takeIf { it != BreakIterator.DONE } ?: text.length
+    val start = words.previous().takeIf { it != BreakIterator.DONE } ?: 0
+    val word = text.substring(start, end)
+    if (word.none { it.isLetterOrDigit() }) return null
+    return WordSelection(word, chapter, block, TextRange(start, end))
 }

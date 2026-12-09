@@ -23,8 +23,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.grey.quire.data.BookDao
 import dev.grey.quire.data.ReadingTotals
-import dev.grey.quire.data.SessionDao
 import dev.grey.quire.stats.formatMinutes
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -39,14 +39,14 @@ data class BookOutlook(val bookLeft: String?, val chapterLeft: String?, val wpm:
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalCoroutinesApi::class)
 @Composable
-fun StatsSheet(bookId: Long, sessions: SessionDao, outlook: BookOutlook, onDismiss: () -> Unit) {
+fun StatsSheet(bookId: Long, dao: BookDao, outlook: BookOutlook, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val numbers = remember { NumberFormat.getIntegerInstance() }
     val empty = ReadingTotals(0, 0, 0, 0)
-    val book by remember(bookId) { sessions.bookTotals(bookId) }.collectAsStateWithLifecycle(empty)
-    val all by remember { sessions.totals() }.collectAsStateWithLifecycle(empty)
+    val book by remember(bookId) { dao.totals(bookId) }.collectAsStateWithLifecycle(empty)
+    val all by remember { dao.totals(null) }.collectAsStateWithLifecycle(empty)
     val limit = remember { MutableStateFlow(PAGE) }
-    val recent by remember(bookId) { limit.flatMapLatest { sessions.sessions(bookId, it) } }.collectAsStateWithLifecycle(emptyList())
+    val recent by remember(bookId) { limit.flatMapLatest { dao.sessions(bookId, it) } }.collectAsStateWithLifecycle(emptyList())
     val listState = rememberLazyListState()
     LaunchedEffect(listState) {
         snapshotFlow { listState.layoutInfo.run { (visibleItemsInfo.lastOrNull()?.index ?: 0) >= totalItemsCount - 5 } && recent.size >= limit.value }

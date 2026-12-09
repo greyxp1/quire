@@ -3,7 +3,6 @@ package dev.grey.quire.data
 import android.content.Context
 import android.graphics.Typeface
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.compose.ui.graphics.Color
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -17,18 +16,19 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 
-enum class ThemePreset(val label: String, val background: Color, val text: Color) {
-    Dark("Dark", Color(0xFF1E1E1E), Color(0xFFDADADA)),
-    Black("Black", Color.Black, Color.White),
-    Sepia("Sepia", Color(0xFFF4ECD8), Color(0xFF5B4636)),
-    Light("Light", Color.White, Color(0xFF1A1A1A)),
+enum class ThemePreset(val background: Color, val text: Color) {
+    Dark(Color(0xFF1E1E1E), Color(0xFFDADADA)),
+    Black(Color.Black, Color.White),
+    Sepia(Color(0xFFF4ECD8), Color(0xFF5B4636)),
+    Light(Color.White, Color(0xFF1A1A1A)),
 }
 
-const val FONT_LIBRON = "libron"
-const val FONT_LITERATA = "literata"
-const val FONT_SERIF = "serif"
-const val FONT_SANS = "sans"
-const val FONT_MONO = "mono"
+/** Fonts that need no import, stored by lowercase name. */
+enum class BuiltInFont {
+    Libron, Literata, Serif, Sans, Mono;
+
+    val key = name.lowercase()
+}
 
 enum class StatusItem(val label: String) {
     Progress("Progress"),
@@ -40,8 +40,8 @@ data class ReaderSettings(
     val theme: ThemePreset = ThemePreset.Black,
     val customBackground: String = "",
     val customText: String = "",
-    /** [FONT_LIBRON], [FONT_LITERATA], [FONT_SERIF], [FONT_SANS], [FONT_MONO] or an imported font file name. */
-    val font: String = FONT_LIBRON,
+    /** A [BuiltInFont] key or an imported font file name. */
+    val font: String = BuiltInFont.Libron.key,
     val fontSize: Float = 18f,
     val lineHeight: Float = 1.5f,
     val margin: Float = 45f,
@@ -93,7 +93,7 @@ class SettingsStore(private val context: Context) {
             theme = ThemePreset.entries.firstOrNull { it.name == p[Keys.theme] } ?: d.theme,
             customBackground = p[Keys.customBackground] ?: d.customBackground,
             customText = p[Keys.customText] ?: d.customText,
-            font = p[Keys.font]?.takeIf { it in builtInFonts || File(fontsDir, it).exists() } ?: d.font,
+            font = p[Keys.font]?.takeIf { BuiltInFont.entries.any { f -> f.key == it } || File(fontsDir, it).exists() } ?: d.font,
             fontSize = p[Keys.fontSize] ?: d.fontSize,
             lineHeight = p[Keys.lineHeight] ?: d.lineHeight,
             margin = p[Keys.margin] ?: d.margin,
@@ -126,16 +126,10 @@ class SettingsStore(private val context: Context) {
 
     /** Copies a font into app storage and returns its name, or null when Android cannot load it. */
     suspend fun importFont(uri: Uri): String? = withContext(Dispatchers.IO) {
-        val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }?.replace('/', '_') ?: "font-${System.currentTimeMillis()}.ttf"
+        val name = context.displayName(uri)?.replace('/', '_') ?: "font-${System.currentTimeMillis()}.ttf"
         val file = File(fontsDir, name)
         context.contentResolver.openInputStream(uri)?.use { input -> file.outputStream().use(input::copyTo) }
         if (file.exists() && typeface(name) != null) name else null.also { file.delete() }
-    }
-
-    private companion object {
-        val builtInFonts = setOf(FONT_LIBRON, FONT_LITERATA, FONT_SERIF, FONT_SANS, FONT_MONO)
     }
 }
 

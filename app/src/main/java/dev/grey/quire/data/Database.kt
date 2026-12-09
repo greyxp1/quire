@@ -14,7 +14,6 @@ import androidx.room.Transaction
 import androidx.room.Update
 import androidx.room.Upsert
 import androidx.room.migration.Migration
-import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 /** [sourceUri] is the watched-folder document this book was imported from, or null for single imports. */
@@ -59,11 +58,30 @@ data class TocEntry(
     val fragment: String?,
 )
 
-data class ChapterStat(val title: String?, val byteSize: Long, val wordCount: Int?)
+/**
+ * One stretch of reading. [activeMs] excludes idle pauses, and [wordsRead] with [readingMs]
+ * covers only natural forward reading at a plausible speed, which is what speed estimates use.
+ */
+@Entity(
+    tableName = "reading_sessions",
+    foreignKeys = [ForeignKey(Book::class, ["id"], ["bookId"], onDelete = ForeignKey.CASCADE)],
+    indices = [Index("bookId")],
+)
+data class ReadingSession(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val bookId: Long,
+    val startedAt: Long,
+    val endedAt: Long,
+    val activeMs: Long,
+    val readingMs: Long,
+    val wordsRead: Long,
+    val startChapter: Int,
+    val endChapter: Int,
+)
 
-data class ChapterRef(val href: String, val title: String?)
+data class SpeedSample(val words: Long, val ms: Long)
 
-data class PendingChapter(val chapterIndex: Int, val href: String)
+data class ReadingTotals(val activeMs: Long, val readingMs: Long, val wordsRead: Long, val books: Int)
 
 @Dao
 interface BookDao {
@@ -73,17 +91,11 @@ interface BookDao {
     @Query("SELECT * FROM books WHERE id = :id")
     suspend fun book(id: Long): Book?
 
-    @Query("SELECT title, byteSize, wordCount FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex")
-    fun chapterStats(bookId: Long): Flow<List<ChapterStat>>
-
-    @Query("SELECT href, title FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex")
-    suspend fun chapterRefs(bookId: Long): List<ChapterRef>
+    @Query("SELECT * FROM chapters WHERE bookId = :bookId ORDER BY chapterIndex")
+    fun chapters(bookId: Long): Flow<List<Chapter>>
 
     @Query("SELECT * FROM toc WHERE bookId = :bookId ORDER BY position")
     suspend fun toc(bookId: Long): List<TocEntry>
-
-    @Query("SELECT chapterIndex, href FROM chapters WHERE bookId = :bookId AND wordCount IS NULL ORDER BY chapterIndex")
-    suspend fun unindexedChapters(bookId: Long): List<PendingChapter>
 
     @Query("SELECT * FROM books WHERE sourceUri IS NOT NULL")
     suspend fun sourcedBooks(): List<Book>
@@ -98,16 +110,12 @@ interface BookDao {
     suspend fun insert(book: Book): Long
 
     @Insert
-    suspend fun insertChapters(chapters: List<Chapter>)
-
-    @Insert
-    suspend fun insertToc(entries: List<TocEntry>)
+    suspend fun insert(chapters: List<Chapter>, toc: List<TocEntry>)
 
     @Transaction
     suspend fun insertBook(book: Book, chapters: List<Chapter>, toc: List<TocEntry>): Long {
         val id = insert(book)
-        insertChapters(chapters.map { it.copy(bookId = id) })
-        insertToc(toc.map { it.copy(bookId = id) })
+        insert(chapters.map { it.copy(bookId = id) }, toc.map { it.copy(bookId = id) })
         return id
     }
 
@@ -121,8 +129,7 @@ interface BookDao {
         update(old.updatedFrom(fresh, bookBytes(bookId), chapters.sumOf { it.byteSize }))
         deleteToc(bookId)
         deleteChapters(bookId)
-        insertChapters(chapters.map { it.copy(bookId = bookId) })
-        insertToc(toc.map { it.copy(bookId = bookId) })
+        insert(chapters.map { it.copy(bookId = bookId) }, toc.map { it.copy(bookId = bookId) })
         return old
     }
 
@@ -131,8 +138,8 @@ interface BookDao {
     suspend fun setWordCount(bookId: Long, chapterIndex: Int, href: String, words: Int)
 
     @Transaction
-    suspend fun setWordCounts(bookId: Long, counts: List<Pair<PendingChapter, Int>>) {
-        counts.forEach { (chapter, words) -> setWordCount(bookId, chapter.chapterIndex, chapter.href, words) }
+    suspend fun setWordCounts(chapters: List<Chapter>) {
+        chapters.forEach { setWordCount(it.bookId, it.chapterIndex, it.href, it.wordCount ?: 0) }
     }
 
     @Query("UPDATE books SET totalWords = (SELECT SUM(wordCount) FROM chapters WHERE bookId = :bookId) WHERE id = :bookId")
@@ -162,87 +169,45 @@ interface BookDao {
         deleteChapters(bookId)
         deleteBook(bookId)
     }
-}
 
-/**
- * One stretch of reading. [activeMs] excludes idle pauses, and [wordsRead] with [readingMs]
- * covers only natural forward reading at a plausible speed, which is what speed estimates use.
- */
-@Entity(
-    tableName = "reading_sessions",
-    foreignKeys = [ForeignKey(Book::class, ["id"], ["bookId"], onDelete = ForeignKey.CASCADE)],
-    indices = [Index("bookId")],
-)
-data class ReadingSession(
-    @PrimaryKey(autoGenerate = true) val id: Long = 0,
-    val bookId: Long,
-    val startedAt: Long,
-    val endedAt: Long,
-    val activeMs: Long,
-    val readingMs: Long,
-    val wordsRead: Long,
-    val startChapter: Int,
-    val endChapter: Int,
-)
-
-data class SpeedSample(val words: Long, val ms: Long)
-
-data class ReadingTotals(val activeMs: Long, val readingMs: Long, val wordsRead: Long, val books: Int)
-
-@Dao
-interface SessionDao {
     @Upsert
     suspend fun upsert(session: ReadingSession): Long
 
+    // A null bookId covers every book.
     @Query(
-        "SELECT wordsRead AS words, readingMs AS ms FROM reading_sessions WHERE bookId = :bookId AND id != :exclude " +
+        "SELECT wordsRead AS words, readingMs AS ms FROM reading_sessions WHERE (:bookId IS NULL OR bookId = :bookId) AND id != :exclude " +
             "ORDER BY endedAt DESC LIMIT :limit",
     )
-    suspend fun bookSpeed(bookId: Long, exclude: Long, limit: Int): List<SpeedSample>
-
-    @Query("SELECT wordsRead AS words, readingMs AS ms FROM reading_sessions WHERE id != :exclude ORDER BY endedAt DESC LIMIT :limit")
-    suspend fun speed(exclude: Long, limit: Int): List<SpeedSample>
+    suspend fun speed(bookId: Long?, exclude: Long, limit: Int): List<SpeedSample>
 
     @Query("SELECT * FROM reading_sessions WHERE bookId = :bookId ORDER BY startedAt DESC LIMIT :limit")
     fun sessions(bookId: Long, limit: Int): Flow<List<ReadingSession>>
 
     @Query(
-        "SELECT COALESCE(SUM(activeMs), 0) AS activeMs, COALESCE(SUM(readingMs), 0) AS readingMs, " +
-            "COALESCE(SUM(wordsRead), 0) AS wordsRead, COUNT(DISTINCT bookId) AS books FROM reading_sessions WHERE bookId = :bookId",
+        "SELECT COALESCE(SUM(activeMs), 0) AS activeMs, COALESCE(SUM(readingMs), 0) AS readingMs, COALESCE(SUM(wordsRead), 0) AS wordsRead, " +
+            "COUNT(DISTINCT bookId) AS books FROM reading_sessions WHERE :bookId IS NULL OR bookId = :bookId",
     )
-    fun bookTotals(bookId: Long): Flow<ReadingTotals>
-
-    @Query(
-        "SELECT COALESCE(SUM(activeMs), 0) AS activeMs, COALESCE(SUM(readingMs), 0) AS readingMs, " +
-            "COALESCE(SUM(wordsRead), 0) AS wordsRead, COUNT(DISTINCT bookId) AS books FROM reading_sessions",
-    )
-    fun totals(): Flow<ReadingTotals>
+    fun totals(bookId: Long?): Flow<ReadingTotals>
 }
 
-@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 3)
+@Database(entities = [Book::class, Chapter::class, TocEntry::class, ReadingSession::class], version = 3, exportSchema = false)
 abstract class QuireDatabase : RoomDatabase() {
-    abstract fun books(): BookDao
-
-    abstract fun sessions(): SessionDao
+    abstract fun dao(): BookDao
 }
 
-val MIGRATION_1_2 = object : Migration(1, 2) {
-    override fun migrate(db: SupportSQLiteDatabase) {
-        db.execSQL(
-            "CREATE TABLE IF NOT EXISTS `reading_sessions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
-                "`bookId` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, `activeMs` INTEGER NOT NULL, " +
-                "`readingMs` INTEGER NOT NULL, `wordsRead` INTEGER NOT NULL, `startChapter` INTEGER NOT NULL, " +
-                "`endChapter` INTEGER NOT NULL, FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
-        )
-        db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_sessions_bookId` ON `reading_sessions` (`bookId`)")
-    }
+val MIGRATION_1_2 = Migration(1, 2) { db ->
+    db.execSQL(
+        "CREATE TABLE IF NOT EXISTS `reading_sessions` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+            "`bookId` INTEGER NOT NULL, `startedAt` INTEGER NOT NULL, `endedAt` INTEGER NOT NULL, `activeMs` INTEGER NOT NULL, " +
+            "`readingMs` INTEGER NOT NULL, `wordsRead` INTEGER NOT NULL, `startChapter` INTEGER NOT NULL, " +
+            "`endChapter` INTEGER NOT NULL, FOREIGN KEY(`bookId`) REFERENCES `books`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    )
+    db.execSQL("CREATE INDEX IF NOT EXISTS `index_reading_sessions_bookId` ON `reading_sessions` (`bookId`)")
 }
 
-val MIGRATION_2_3 = object : Migration(2, 3) {
-    override fun migrate(db: SupportSQLiteDatabase) {
-        db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceUri` TEXT")
-        db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceModifiedAt` INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceSize` INTEGER NOT NULL DEFAULT 0")
-        db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_sourceUri` ON `books` (`sourceUri`)")
-    }
+val MIGRATION_2_3 = Migration(2, 3) { db ->
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceUri` TEXT")
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceModifiedAt` INTEGER NOT NULL DEFAULT 0")
+    db.execSQL("ALTER TABLE `books` ADD COLUMN `sourceSize` INTEGER NOT NULL DEFAULT 0")
+    db.execSQL("CREATE INDEX IF NOT EXISTS `index_books_sourceUri` ON `books` (`sourceUri`)")
 }

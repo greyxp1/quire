@@ -78,7 +78,10 @@ class ReaderController(
     var scrollRequest by mutableStateOf<Position?>(null)
     var initial = Position(0, 0)
         private set
-    val history = mutableStateListOf<Position>()
+    private val undoStack = mutableStateListOf<Position>()
+    private val redoStack = mutableStateListOf<Position>()
+    val canUndo get() = undoStack.isNotEmpty()
+    val canRedo get() = redoStack.isNotEmpty()
 
     // Hrefs and titles stay as opened while [stats] follows word counting.
     private var chapters: List<Chapter> = emptyList()
@@ -186,14 +189,30 @@ class ReaderController(
         }
     }
 
+    fun jumpTo(target: Position, from: Position) {
+        if (target.chapter !in chapters.indices) return
+        undoStack.add(from)
+        redoStack.clear()
+        move(target)
+    }
+
+    fun undo(current: Position) = step(undoStack, redoStack, current)
+
+    fun redo(current: Position) = step(redoStack, undoStack, current)
+
+    private fun step(source: MutableList<Position>, target: MutableList<Position>, current: Position) {
+        source.removeLastOrNull()?.let {
+            target.add(current)
+            move(it)
+        }
+    }
+
     /**
      * Holds the window as the jump's change in progress until the list has scrolled to [target]. Otherwise the
      * range still visible before the scroll starts a resize that shifts the list under the requested index.
      */
-    fun jumpTo(target: Position, from: Position?) {
-        if (target.chapter !in chapters.indices) return
+    private fun move(target: Position) {
         jumping = true
-        from?.let(history::add)
         resizing?.cancel()
         scrollRequest = null
         resize {
@@ -210,10 +229,6 @@ class ReaderController(
         val job = scope.launch(block = change)
         resizing = job
         job.invokeOnCompletion { if (resizing === job) resizing = null }
-    }
-
-    fun goBack() {
-        history.removeLastOrNull()?.let { jumpTo(it, null) }
     }
 
     /** Follows an internal "path#fragment" link. */

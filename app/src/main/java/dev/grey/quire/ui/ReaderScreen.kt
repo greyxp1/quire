@@ -44,6 +44,8 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.materialIcon
+import androidx.compose.material.icons.materialPath
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -52,7 +54,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -272,7 +273,8 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (controller.history.isNotEmpty()) TextButton(controller::goBack) { Text("Go back") }
+                    if (controller.canUndo) IconButton({ controller.undo(current) }) { Icon(UndoIcon, "Undo jump") }
+                    if (controller.canRedo) IconButton({ controller.redo(current) }) { Icon(RedoIcon, "Redo jump") }
                     IconButton({ showToc = true }) { Icon(Icons.AutoMirrored.Filled.List, "Contents") }
                     IconButton({
                         controller.flush(current)
@@ -470,3 +472,35 @@ fun wordAt(text: String, offset: Int, chapter: Int, block: Int): WordSelection? 
 // List keys pack the chapter index above the block index.
 private val LazyListItemInfo.chapter get() = ((key as Long) ushr 32).toInt()
 private val LazyListItemInfo.block get() = (key as Long).toInt()
+
+private val UndoIcon = materialIcon(name = "AutoMirrored.Filled.Undo", autoMirror = true) {
+    materialPath {
+        moveTo(12.5f, 8f)
+        curveToRelative(-2.65f, 0f, -5.05f, 0.99f, -6.9f, 2.6f)
+        lineTo(2f, 7f)
+        verticalLineToRelative(9f)
+        horizontalLineToRelative(9f)
+        lineToRelative(-3.62f, -3.62f)
+        curveToRelative(1.39f, -1.16f, 3.16f, -1.88f, 5.12f, -1.88f)
+        curveToRelative(3.54f, 0f, 6.55f, 2.31f, 7.6f, 5.5f)
+        lineToRelative(2.37f, -0.78f)
+        curveTo(21.08f, 11.03f, 17.15f, 8f, 12.5f, 8f)
+        close()
+    }
+}
+
+private val RedoIcon = materialIcon(name = "AutoMirrored.Filled.Redo", autoMirror = true) {
+    materialPath {
+        moveTo(18.4f, 10.6f)
+        curveTo(16.55f, 8.99f, 14.15f, 8f, 11.5f, 8f)
+        curveToRelative(-4.65f, 0f, -8.58f, 3.03f, -9.96f, 7.22f)
+        lineTo(3.9f, 16f)
+        curveToRelative(1.05f, -3.19f, 4.05f, -5.5f, 7.6f, -5.5f)
+        curveToRelative(1.95f, 0f, 3.73f, 0.72f, 5.12f, 1.88f)
+        lineTo(13f, 16f)
+        horizontalLineToRelative(9f)
+        verticalLineTo(7f)
+        lineToRelative(-3.6f, 3.6f)
+        close()
+    }
+}

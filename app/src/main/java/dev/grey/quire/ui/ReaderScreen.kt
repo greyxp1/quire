@@ -41,7 +41,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.materialIcon
@@ -69,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -78,6 +78,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -275,7 +276,6 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                     }
                     if (controller.canUndo) IconButton({ controller.undo(current) }) { Icon(UndoIcon, "Undo jump") }
                     if (controller.canRedo) IconButton({ controller.redo(current) }) { Icon(RedoIcon, "Redo jump") }
-                    IconButton({ showToc = true }) { Icon(Icons.AutoMirrored.Filled.List, "Contents") }
                     IconButton({
                         controller.flush(current)
                         showStats = true
@@ -292,7 +292,12 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                     IconButton({ controller.jumpTo(Position(current.chapter - 1, 0), current) }, enabled = current.chapter > 0) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Previous chapter")
                     }
-                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Column(
+                        Modifier.weight(1f).clip(MaterialTheme.shapes.medium)
+                            .clickable(onClickLabel = "Contents", role = Role.Button) { showToc = true }
+                            .padding(vertical = 4.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
                         Text("%.1f%%".format(controller.progress(current) * 100), style = MaterialTheme.typography.titleSmall)
                         bookLeft?.let {
                             Text("$it left", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

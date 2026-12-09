@@ -173,7 +173,7 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                     }
                 }
             }
-            if (syncing) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
+            if (syncing && !refreshing) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             if (books.isEmpty() && !syncing) {
                 Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                     Button(onClick = chooseFolder) { Text("Choose books folder") }

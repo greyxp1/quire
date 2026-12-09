@@ -180,10 +180,16 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         sync()
     }
 
-    /** Stops watching [folder]. Books already imported from it stay in the library. */
+    /** Stops watching [folder] and removes books imported from it from the library. */
     suspend fun removeFolder(folder: String) {
-        settings.setFolders { it - folder }
-        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(folder), READ_WRITE) }
+        val prefix = "$folder/document/"
+        scope.launch {
+            syncLock.withLock {
+                settings.setFolders { it - folder }
+                runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(folder), READ_WRITE) }
+                dao.sourcedBooks().filter { it.sourceUri!!.startsWith(prefix) }.forEach { delete(it) }
+            }
+        }.join()
     }
 
     /** False for folders added before sidecars, which only granted reading. */
@@ -238,8 +244,11 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     private suspend fun syncFolders(): String? {
         var error: String? = null
+        val folders = settings.folders.value
+        val prefixes = folders.map { "$it/document/" }
         val sourced = dao.sourcedBooks()
-        for (folder in settings.folders.value) {
+        sourced.filter { book -> prefixes.none { book.sourceUri!!.startsWith(it) } }.forEach { delete(it) }
+        for (folder in folders) {
             val tree = Uri.parse(folder)
             val prefix = "$folder/document/"
             val scan = scan(tree)
@@ -359,7 +368,7 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     /** Returns why the server could not be reached, or null. */
     private suspend fun syncServer(): String? {
         val account = settings.server.value ?: return null
-        _syncing.value = true
+        if (dao.serverBooks().isEmpty()) _syncing.value = true
         val client = ServerClient(account.url, account.token)
         val entries = try {
             val me = client.me()
@@ -377,18 +386,23 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         val books = dao.serverBooks().associateBy { it.serverId }
         val found = entries.mapTo(HashSet()) { it.id }
         books.values.filter { it.isRemote && it.serverId !in found }.forEach { delete(it) }
-        val covers = Semaphore(COVER_DOWNLOADS)
-        coroutineScope {
-            for (entry in entries) {
-                val book = books[entry.id]
-                if (book == null || book.isRemote && book.serverCoverHash != entry.coverHash) {
-                    launch { covers.withPermit { runCatching { placeholder(client, entry, book) } } }
+        val coverWork = entries.filter { entry ->
+            val book = books[entry.id]
+            book == null || book.isRemote && book.serverCoverHash != entry.coverHash
+        }
+        if (coverWork.isNotEmpty()) {
+            _syncing.value = true
+            val covers = Semaphore(COVER_DOWNLOADS)
+            coroutineScope {
+                for (entry in coverWork) {
+                    launch { covers.withPermit { runCatching { placeholder(client, entry, books[entry.id]) } } }
                 }
             }
         }
         for (entry in entries) {
             val book = books[entry.id] ?: continue
             if (!book.isRemote && book.serverHash != entry.epubHash && entry.epubHash !in failedDownloads && book.id != openBook) {
+                _syncing.value = true
                 runCatching { fetch(client, book) }.onFailure { if (it is UnreadableEpub) failedDownloads += entry.epubHash }
             }
             // Only state that changed here or on the server since the last exchange is sent. Undownloaded books

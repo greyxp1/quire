@@ -173,10 +173,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         }
     }
     LaunchedEffect(listState) { snapshotFlow { position }.collect { it?.let(controller::onPosition) } }
-    fun leave() {
-        position?.let(controller::save)
-        controller.pauseReading(position ?: controller.initial)
-    }
+    fun leave() = controller.pauseReading(position)
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { controller.resumeReading(position ?: controller.initial) }
     LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { leave() }
     DisposableEffect(controller) { onDispose { leave() } }

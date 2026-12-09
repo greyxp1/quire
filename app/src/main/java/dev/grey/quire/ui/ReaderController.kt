@@ -27,8 +27,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.zip.ZipFile
@@ -42,9 +42,6 @@ private const val EDGE_ITEMS = 8
 // Lazy lists find their first visible item's key only within about 100 items of its last index,
 // so blocks above the viewport are added or removed in smaller steps, one per frame.
 private const val SHIFT_STEP = 64
-
-// Shared by every reader so one that opens after another closes sees the reading day it wrote.
-private val sessionWrites = Mutex()
 
 private const val SPEED_SAMPLES = 20
 private const val MIN_SESSION_MS = 5_000L
@@ -107,7 +104,7 @@ class ReaderController(
         chapters = chapterFlow.first()
         if (chapters.isEmpty()) return@launch
         zip = withContext(Dispatchers.IO) { ZipFile(repo.bookFile(b)) }
-        session = sessionWrites.withLock { repo.dao.sessions(bookId, 1).first().firstOrNull() }
+        session = repo.sessionWrites.withLock { repo.dao.sessions(bookId, 1).first().firstOrNull() }
             ?.takeIf { readingDay(it.startedAt) == readingDay(now()) }
         // Stats load before the book shows so reading positions map to words from the start.
         stats = chapters
@@ -249,10 +246,10 @@ class ReaderController(
     }
 
     /** Saves on [saveScope] so leaving the reader cannot cancel the write. */
-    fun save(position: Position) {
+    fun save(position: Position): Job {
         val progress = progress(position)
         val now = System.currentTimeMillis()
-        saveScope.launch { repo.dao.savePosition(bookId, position.chapter, position.block, position.offset, progress, now) }
+        return saveScope.launch { repo.dao.savePosition(bookId, position.chapter, position.block, position.offset, progress, now) }
     }
 
     private val tracker = ReadingTracker()
@@ -290,10 +287,16 @@ class ReaderController(
         tracker.resume(now, words)
     }
 
-    fun pauseReading(position: Position) {
+    /** Saves [position] and the reading day, then mirrors both to the book's sidecar. */
+    fun pauseReading(position: Position?) {
+        val saved = position?.let(::save)
         tracker.pause(now())
         updateLive()
-        flush(position)
+        val flushed = flush(position ?: initial)
+        saveScope.launch {
+            listOfNotNull(saved, flushed).joinAll()
+            repo.writeSidecar(bookId)
+        }
     }
 
     fun onActivity() = tracker.touch(now())
@@ -312,9 +315,9 @@ class ReaderController(
     }
 
     /** Writes the reading day's totals once this reader has been active long enough to matter. */
-    fun flush(position: Position) {
-        val base = session ?: return
-        if (tracker.activeMs < MIN_SESSION_MS) return
+    fun flush(position: Position): Job? {
+        val base = session ?: return null
+        if (tracker.activeMs < MIN_SESSION_MS) return null
         val updated = base.copy(
             endedAt = now(),
             activeMs = base.activeMs + tracker.activeMs,
@@ -322,8 +325,8 @@ class ReaderController(
             wordsRead = base.wordsRead + tracker.wordsRead,
             endChapter = position.chapter,
         )
-        saveScope.launch {
-            sessionWrites.withLock {
+        return saveScope.launch {
+            repo.sessionWrites.withLock {
                 // Rows are keyed by start time here so their id never crosses threads.
                 val id = sessionIds[updated.startedAt] ?: updated.id
                 val inserted = repo.dao.upsert(updated.copy(id = id))
@@ -334,7 +337,7 @@ class ReaderController(
 
     /** Loads past reading days after pending writes, leaving out the one that [live] covers. */
     private fun loadSpeed() = scope.launch {
-        sessionWrites.withLock {
+        repo.sessionWrites.withLock {
             val exclude = session?.let { sessionIds[it.startedAt] ?: it.id } ?: 0L
             bookSpeed = repo.dao.speed(bookId, exclude, SPEED_SAMPLES)
             allSpeed = repo.dao.speed(null, exclude, SPEED_SAMPLES)

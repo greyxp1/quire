@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.ZipFile
@@ -44,12 +45,22 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             CoroutineExceptionHandler { _, _ -> },
     )
 
+    // Shared by readers and sidecar merges so a reader that opens after a write sees the reading day it left.
+    val sessionWrites = Mutex()
+
     private val syncLock = Mutex()
     private val syncRequests = AtomicLong()
     private var syncedThrough = 0L
 
     // Broken files are skipped until they change instead of being copied on every sync.
     private val failed = HashSet<SourceFile>()
+
+    // Sidecars already merged, by document URI and last modified time.
+    private val mergedSidecars = HashMap<String, Long>()
+    private val sidecarWrites = Mutex()
+
+    // Each watched book's path below its folder, from the last scan.
+    private val paths = ConcurrentHashMap<String, String>()
 
     private val _syncing = MutableStateFlow(false)
 
@@ -122,8 +133,15 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         coverFile(book)?.delete()
     }
 
+    /** Watches [uri], or regains write access to a watched folder picked again. */
     suspend fun addFolder(uri: Uri) {
-        context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        val resolver = context.contentResolver
+        try {
+            resolver.takePersistableUriPermission(uri, READ_WRITE)
+        } catch (_: SecurityException) {
+            // Read-only providers still work as book sources without sidecars.
+            resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
         settings.setFolders { it + uri.toString() }
         sync()
     }
@@ -131,8 +149,11 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
     /** Stops watching [folder]. Books already imported from it stay in the library. */
     suspend fun removeFolder(folder: String) {
         settings.setFolders { it - folder }
-        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(folder), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(folder), READ_WRITE) }
     }
+
+    /** False for folders added before sidecars, which only granted reading. */
+    fun canWrite(folder: String) = context.contentResolver.persistedUriPermissions.any { it.uri.toString() == folder && it.isWritePermission }
 
     suspend fun folderName(folder: String): String = withContext(Dispatchers.IO) {
         val tree = Uri.parse(folder)
@@ -171,7 +192,8 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         for (folder in settings.folders.value) {
             val tree = Uri.parse(folder)
             val prefix = "$folder/document/"
-            val plan = planSync(scan(tree), sourced.filter { it.sourceUri!!.startsWith(prefix) })
+            val scan = scan(tree)
+            val plan = planSync(scan?.books, sourced.filter { it.sourceUri!!.startsWith(prefix) })
             plan.removed.forEach { delete(it) }
             val work = plan.added.map { null to it } + plan.updated
             for ((book, file) in work) {
@@ -179,12 +201,70 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
                 _syncing.value = true
                 runCatching { importSource(file, book) }.onFailure { failed += file }
             }
+            scan?.let { mergeSidecars(it) }
+        }
+    }
+
+    /** Adopts newer positions and reading days from sidecars that changed since they were last merged. */
+    private suspend fun mergeSidecars(scan: FolderScan) {
+        val changed = scan.books.mapNotNull { file ->
+            scan.sidecars[sidecarName(file.path)]?.takeIf { mergedSidecars[it.uri] != it.modifiedAt }?.let { file to it }
+        }
+        if (changed.isEmpty()) return
+        val books = dao.sourcedBooks().associateBy { it.sourceUri }
+        for ((file, sidecar) in changed) {
+            val book = books[file.uri] ?: continue
+            runCatching {
+                val json = context.contentResolver.openInputStream(Uri.parse(sidecar.uri))!!.use { it.reader().readText() }
+                val remote = parseSidecar(json) ?: return@runCatching
+                adoptedPosition(book, remote.position)?.let {
+                    dao.savePosition(book.id, it.chapterIndex, it.blockIndex, it.offset, it.progress, it.updatedAt)
+                }
+                sessionWrites.withLock {
+                    val merge = mergeDays(dao.allSessions(book.id), remote.days)
+                    dao.apply(merge.copy(upserts = merge.upserts.map { it.copy(bookId = book.id) }))
+                }
+                mergedSidecars[sidecar.uri] = sidecar.modifiedAt
+            }
+        }
+    }
+
+    /**
+     * Saves [bookId]'s position and reading days to its folder's sidecar when the folder allows writing.
+     * Sidecars are found by name, so an existing one is overwritten rather than duplicated.
+     */
+    suspend fun writeSidecar(bookId: Long) = withContext(Dispatchers.IO) {
+        val book = dao.book(bookId) ?: return@withContext
+        val source = book.sourceUri ?: return@withContext
+        val folder = folders.value.firstOrNull { source.startsWith("$it/document/") && canWrite(it) } ?: return@withContext
+        val tree = Uri.parse(folder)
+        // A reader restored after the process died can close before any sync has run.
+        val path = paths[source] ?: scan(tree).let { paths[source] } ?: return@withContext
+        val json = sidecarOf(book, sessionWrites.withLock { dao.allSessions(bookId) }).toJson()
+        val resolver = context.contentResolver
+        runCatching {
+            sidecarWrites.withLock {
+                val root = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
+                val dir = child(tree, root, SIDECAR_DIR) ?: DocumentsContract.createDocument(resolver, root, Document.MIME_TYPE_DIR, SIDECAR_DIR)!!
+                // Providers only append an extension when the name lacks one matching the type, so ".json" names stay as given.
+                val name = sidecarName(path)
+                val file = child(tree, dir, name) ?: DocumentsContract.createDocument(resolver, dir, "application/json", name)!!
+                resolver.openOutputStream(file, "wt")!!.use { it.write(json.toByteArray()) }
+            }
+        }
+    }
+
+    private fun child(tree: Uri, parent: Uri, name: String): Uri? {
+        val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, DocumentsContract.getDocumentId(parent))
+        return context.contentResolver.query(children, arrayOf(Document.COLUMN_DOCUMENT_ID, Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+            while (c.moveToNext()) if (c.getString(1) == name) return DocumentsContract.buildDocumentUriUsingTree(tree, c.getString(0))
+            null
         }
     }
 
     /** Imports [file] as a new book, or replaces [existing]'s content when the file changed. */
     private suspend fun importSource(file: SourceFile, existing: Book?) {
-        val id = copyAndParse(Uri.parse(file.uri), { file.name }) { book, chapters, toc ->
+        val id = copyAndParse(Uri.parse(file.uri), { file.path.substringAfterLast('/') }) { book, chapters, toc ->
             val fresh = book.copy(sourceUri = file.uri, sourceModifiedAt = file.modifiedAt, sourceSize = file.size)
             if (existing == null) {
                 dao.insertBook(fresh, chapters, toc)
@@ -197,27 +277,35 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         index(id)
     }
 
-    /** Lists every EPUB under [tree], or null when any directory cannot be read so a revoked folder never looks empty. */
-    private fun scan(tree: Uri): List<SourceFile>? = runCatching {
-        val files = mutableListOf<SourceFile>()
-        val dirs = ArrayDeque(listOf(DocumentsContract.getTreeDocumentId(tree)))
+    /**
+     * Lists every EPUB and sidecar under [tree], skipping other hidden folders, or returns null when any
+     * directory cannot be read so a revoked folder never looks empty.
+     */
+    private fun scan(tree: Uri): FolderScan? = runCatching {
+        val books = mutableListOf<SourceFile>()
+        val sidecars = HashMap<String, SourceFile>()
+        // Pairs of document id and path below the tree, with the tree itself at "".
+        val dirs = ArrayDeque(listOf(DocumentsContract.getTreeDocumentId(tree) to ""))
         while (dirs.isNotEmpty()) {
-            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, dirs.removeFirst())
+            val (dir, path) = dirs.removeFirst()
+            val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, dir)
             val cursor = context.contentResolver.query(children, SCAN_COLUMNS, null, null, null) ?: error("Folder unavailable")
             cursor.use { c ->
                 while (c.moveToNext()) {
                     val id = c.getString(0)
                     val name = c.getString(1).orEmpty()
                     val mime = c.getString(2)
-                    if (mime == Document.MIME_TYPE_DIR) {
-                        dirs += id
-                    } else if (isEpub(name, mime)) {
-                        files += SourceFile(DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), name, c.getLong(3), c.getLong(4))
+                    val file = SourceFile(DocumentsContract.buildDocumentUriUsingTree(tree, id).toString(), path + name, c.getLong(3), c.getLong(4))
+                    when {
+                        mime == Document.MIME_TYPE_DIR && path == "" && name == SIDECAR_DIR -> dirs += id to "$SIDECAR_DIR/"
+                        path == "$SIDECAR_DIR/" -> sidecars[name] = file
+                        mime == Document.MIME_TYPE_DIR -> if (!name.startsWith('.')) dirs += id to "$path$name/"
+                        isEpub(name, mime) -> books += file
                     }
                 }
             }
         }
-        files
+        FolderScan(books, sidecars).also { scan -> scan.books.forEach { paths[it.uri] = it.path } }
     }.getOrNull()
 
     /** Resumes word counting for any book whose import finished before indexing did. */
@@ -246,14 +334,18 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
             Document.COLUMN_LAST_MODIFIED,
             Document.COLUMN_SIZE,
         )
+        const val READ_WRITE = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
     }
 }
 
 fun Context.displayName(uri: Uri): String? =
     contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
 
-/** An EPUB found in a watched folder. */
-data class SourceFile(val uri: String, val name: String, val modifiedAt: Long, val size: Long)
+/** A document found in a watched folder. [path] is relative to the folder. */
+data class SourceFile(val uri: String, val path: String, val modifiedAt: Long, val size: Long)
+
+/** A watched folder's EPUBs and its sidecars by file name. */
+class FolderScan(val books: List<SourceFile>, val sidecars: Map<String, SourceFile>)
 
 data class SyncPlan(val added: List<SourceFile>, val updated: List<Pair<Book, SourceFile>>, val removed: List<Book>)
 

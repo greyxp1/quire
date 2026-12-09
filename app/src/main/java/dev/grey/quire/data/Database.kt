@@ -3,6 +3,7 @@ package dev.grey.quire.data
 import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
+import androidx.room.Delete
 import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
@@ -173,6 +174,21 @@ interface BookDao {
 
     @Upsert
     suspend fun upsert(session: ReadingSession): Long
+
+    @Upsert
+    suspend fun upsert(sessions: List<ReadingSession>)
+
+    @Delete
+    suspend fun delete(sessions: List<ReadingSession>)
+
+    @Transaction
+    suspend fun apply(merge: DayMerge) {
+        upsert(merge.upserts)
+        delete(merge.deletes)
+    }
+
+    @Query("SELECT * FROM reading_sessions WHERE bookId = :bookId")
+    suspend fun allSessions(bookId: Long): List<ReadingSession>
 
     // A null bookId covers every book.
     @Query(

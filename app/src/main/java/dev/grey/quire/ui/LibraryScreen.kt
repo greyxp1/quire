@@ -1,5 +1,6 @@
 package dev.grey.quire.ui
 
+import android.net.Uri
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -153,6 +154,10 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                     val name by produceState("", folder) { value = repo.folderName(folder) }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(name, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // Picking the folder again grants the write access that sidecars need.
+                        if (!remember(folder) { repo.canWrite(folder) }) {
+                            TextButton(onClick = { showFolders = false; folderPicker.launch(Uri.parse(folder)) }) { Text("Allow saving") }
+                        }
                         TextButton(onClick = { scope.launch { repo.removeFolder(folder) } }) { Text("Remove") }
                     }
                 }

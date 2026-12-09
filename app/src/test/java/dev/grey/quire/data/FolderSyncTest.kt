@@ -9,7 +9,7 @@ class FolderSyncTest {
 
     private fun book(id: Long, source: SourceFile) = Book(
         id = id,
-        title = source.name,
+        title = source.path,
         author = null,
         fileName = "$id.epub",
         coverFile = null,

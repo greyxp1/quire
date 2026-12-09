@@ -48,5 +48,6 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("net.sf.kxml:kxml2:2.3.0")
+    testImplementation("org.json:json:20260814")
     testImplementation("org.xerial:sqlite-jdbc:3.54.1.0")
 }

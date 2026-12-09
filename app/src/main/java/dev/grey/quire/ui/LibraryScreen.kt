@@ -22,9 +22,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.input.TextFieldLineLimits
-import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.material.icons.materialIcon
 import androidx.compose.material.icons.materialPath
 import androidx.compose.material3.AlertDialog
@@ -38,7 +35,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -59,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -217,56 +212,6 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
                 }) { Text("Delete") }
             },
         )
-    }
-}
-
-@Composable
-private fun ServerSection(repo: BookRepository) {
-    val server by repo.server.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
-    val muted = MaterialTheme.colorScheme.onSurfaceVariant
-    Text("Server", Modifier.padding(top = 24.dp, bottom = 8.dp), style = MaterialTheme.typography.labelLarge, color = muted)
-    server?.let { account ->
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(account.user, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    Uri.parse(account.url).run { host.orEmpty() + path.orEmpty().trimEnd('/') },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = muted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            TextButton(onClick = { scope.launch { repo.disconnect() } }) { Text("Disconnect") }
-        }
-        return
-    }
-    val url = rememberTextFieldState()
-    val token = rememberTextFieldState()
-    var error by remember { mutableStateOf<String?>(null) }
-    var connecting by remember { mutableStateOf(false) }
-    Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
-            url,
-            Modifier.fillMaxWidth(),
-            placeholder = { Text("https://greyxp1.root.sx/quire") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            lineLimits = TextFieldLineLimits.SingleLine,
-        )
-        OutlinedSecureTextField(token, Modifier.fillMaxWidth(), placeholder = { Text("Token") })
-        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
-        Button(
-            onClick = {
-                connecting = true
-                error = null
-                scope.launch {
-                    error = repo.connect(url.text.toString(), token.text.toString())
-                    connecting = false
-                }
-            },
-            enabled = url.text.isNotBlank() && token.text.isNotBlank() && !connecting,
-        ) { Text("Connect") }
     }
 }
 

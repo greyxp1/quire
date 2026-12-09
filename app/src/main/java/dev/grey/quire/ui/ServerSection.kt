@@ -1,0 +1,200 @@
+package dev.grey.quire.ui
+
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldLineLimits
+import androidx.compose.foundation.text.input.rememberTextFieldState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedSecureTextField
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.grey.quire.data.BookRepository
+import dev.grey.quire.data.ServerAccount
+import dev.grey.quire.data.ServerUser
+import kotlinx.coroutines.launch
+
+private const val DEFAULT_SERVER = "https://greyxp1.root.sx/quire"
+
+@Composable
+fun ServerSection(repo: BookRepository) {
+    val server by repo.server.collectAsStateWithLifecycle()
+    Text(
+        "Server",
+        Modifier.padding(top = 24.dp, bottom = 8.dp),
+        style = MaterialTheme.typography.labelLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    server?.let { SignedIn(repo, it) } ?: SignInForm(repo)
+}
+
+@Composable
+private fun SignedIn(repo: BookRepository, account: ServerAccount) {
+    val scope = rememberCoroutineScope()
+    var showUsers by remember { mutableStateOf(false) }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(account.user, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                Uri.parse(account.url).run { host.orEmpty() + path.orEmpty().trimEnd('/') },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (account.isAdmin) TextButton(onClick = { showUsers = true }) { Text("Users") }
+        TextButton(onClick = { scope.launch { repo.signOut() } }) { Text("Sign out") }
+    }
+    if (showUsers) UsersDialog(repo, account.user) { showUsers = false }
+}
+
+@Composable
+private fun SignInForm(repo: BookRepository) {
+    val scope = rememberCoroutineScope()
+    val url = rememberTextFieldState(DEFAULT_SERVER)
+    val name = rememberTextFieldState()
+    val password = rememberTextFieldState()
+    val passcode = rememberTextFieldState()
+    var joining by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val plain = KeyboardOptions(autoCorrectEnabled = false)
+    Column(Modifier.padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            listOf("Sign in", "Join").forEachIndexed { i, label ->
+                SegmentedButton(
+                    selected = joining == (i == 1),
+                    onClick = {
+                        joining = i == 1
+                        error = null
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(i, 2),
+                ) { Text(label) }
+            }
+        }
+        OutlinedTextField(
+            url,
+            Modifier.fillMaxWidth(),
+            label = { Text("Server") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            lineLimits = TextFieldLineLimits.SingleLine,
+        )
+        OutlinedTextField(name, Modifier.fillMaxWidth(), label = { Text("Name") }, keyboardOptions = plain, lineLimits = TextFieldLineLimits.SingleLine)
+        OutlinedSecureTextField(password, Modifier.fillMaxWidth(), label = { Text("Password") })
+        if (joining) {
+            OutlinedTextField(passcode, Modifier.fillMaxWidth(), label = { Text("Passcode") }, keyboardOptions = plain, lineLimits = TextFieldLineLimits.SingleLine)
+        }
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+        Button(
+            onClick = {
+                busy = true
+                error = null
+                scope.launch {
+                    val code = passcode.text.toString().takeIf { joining }
+                    error = repo.signIn(url.text.toString(), name.text.toString(), password.text.toString(), code)
+                    busy = false
+                }
+            },
+            enabled = !busy && url.text.isNotBlank() && name.text.isNotBlank() && password.text.isNotEmpty() &&
+                (!joining || passcode.text.isNotBlank()),
+        ) { Text(if (joining) "Join" else "Sign in") }
+    }
+}
+
+/** Lets an admin reset passwords and remove anyone but themselves. */
+@Composable
+private fun UsersDialog(repo: BookRepository, self: String, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var users by remember { mutableStateOf(emptyList<ServerUser>()) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var resetting by remember { mutableStateOf<ServerUser?>(null) }
+    var removing by remember { mutableStateOf<ServerUser?>(null) }
+    suspend fun load() {
+        runCatching { repo.serverUsers() }.onSuccess { users = it }.onFailure { error = "Could not load users" }
+    }
+    LaunchedEffect(Unit) { load() }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {},
+        title = { Text("Users") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                users.forEach { user ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(user.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (user.name != self) {
+                            TextButton(onClick = { resetting = user }) { Text("Reset") }
+                            TextButton(onClick = { removing = user }) { Text("Remove") }
+                        }
+                    }
+                }
+            }
+        },
+    )
+
+    resetting?.let { user ->
+        val password = rememberTextFieldState()
+        AlertDialog(
+            onDismissRequest = { resetting = null },
+            title = { Text("New password for ${user.name}") },
+            text = { OutlinedSecureTextField(password, Modifier.fillMaxWidth()) },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        resetting = null
+                        scope.launch {
+                            error = runCatching { repo.resetPassword(user, password.text.toString()) }
+                                .exceptionOrNull()?.let { "Could not reset ${user.name}'s password" }
+                        }
+                    },
+                    enabled = password.text.isNotEmpty(),
+                ) { Text("Save") }
+            },
+        )
+    }
+
+    removing?.let { user ->
+        AlertDialog(
+            onDismissRequest = { removing = null },
+            title = { Text("Remove ${user.name}?") },
+            text = { Text("Their reading progress on the server is deleted too.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    removing = null
+                    scope.launch {
+                        error = runCatching { repo.removeUser(user) }.exceptionOrNull()?.let { "Could not remove ${user.name}" }
+                        load()
+                    }
+                }) { Text("Remove") }
+            },
+        )
+    }
+}

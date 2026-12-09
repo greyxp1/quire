@@ -9,7 +9,8 @@ import java.net.URL
 import java.security.DigestOutputStream
 import java.security.MessageDigest
 
-class ServerException(val code: Int) : IOException("Server answered $code")
+/** [reason] is the server's own explanation, when it gave one. */
+class ServerException(val code: Int, val reason: String?) : IOException(reason ?: "Server answered $code")
 
 data class ServerBook(
     val id: String,
@@ -24,12 +25,23 @@ data class ServerBook(
 /** One reader of a server book. [progress] is the fraction of the book read. */
 data class ServerReader(val name: String, val chapterIndex: Int?, val progress: Double?, val activeMs: Long, val wpm: Double?)
 
+data class ServerUser(val id: Long, val name: String, val isAdmin: Boolean)
+
 /** Blocking client for quire-server, so calls belong on [kotlinx.coroutines.Dispatchers.IO]. */
-class ServerClient(url: String, private val token: String) {
+class ServerClient(url: String, private val token: String? = null) {
     private val base = url.trim().trimEnd('/')
 
-    /** The name of the user this token belongs to. */
-    fun me(): String = JSONObject(text("me")).getString("name")
+    /** Creates an account with the server's passcode and signs in. */
+    fun register(name: String, password: String, passcode: String): ServerAccount =
+        session(post("auth/register", JSONObject().put("name", name).put("password", password).put("joinCode", passcode)))
+
+    fun login(name: String, password: String): ServerAccount =
+        session(post("auth/login", JSONObject().put("name", name).put("password", password)))
+
+    /** Ends this device's session. */
+    fun logout() {
+        post("auth/logout")
+    }
 
     fun books(): List<ServerBook> = JSONObject(text("books")).getJSONArray("books").objects().map {
         ServerBook(
@@ -55,7 +67,7 @@ class ServerClient(url: String, private val token: String) {
     fun state(id: String): Sidecar? = parseSidecar(text("books/$id/state"))
 
     /** Sends this device's state and returns the server's merge of every device's. */
-    fun putState(id: String, json: String): Sidecar? = parseSidecar(request("books/$id/state", json) { it.inputStream.reader().use { r -> r.readText() } })
+    fun putState(id: String, json: String): Sidecar? = parseSidecar(request("books/$id/state", "PUT", json, ::read))
 
     fun readers(id: String): List<ServerReader> = JSONObject(text("books/$id/stats")).getJSONArray("users").objects().map {
         ServerReader(
@@ -67,25 +79,51 @@ class ServerClient(url: String, private val token: String) {
         )
     }
 
-    private fun text(path: String) = request(path) { it.inputStream.reader().use { r -> r.readText() } }
+    /** Everyone with an account, which only admins may see. */
+    fun users(): List<ServerUser> = JSONObject(text("admin/users")).getJSONArray("users").objects().map {
+        ServerUser(it.getLong("id"), it.getString("name"), it.getBoolean("isAdmin"))
+    }
+
+    /** Sets [id]'s password and signs them out everywhere. */
+    fun resetPassword(id: Long, password: String) {
+        post("admin/users/$id/reset-password", JSONObject().put("password", password))
+    }
+
+    fun deleteUser(id: Long) {
+        request("admin/users/$id", "DELETE") {}
+    }
+
+    private fun session(json: String) = JSONObject(json).let {
+        ServerAccount(base, it.getString("token"), it.getString("name"), it.getBoolean("isAdmin"))
+    }
+
+    private fun post(path: String, body: JSONObject? = null) = request(path, "POST", body?.toString(), ::read)
+
+    private fun text(path: String) = request(path, read = ::read)
+
+    private fun read(connection: HttpURLConnection) = connection.inputStream.reader().use { it.readText() }
 
     private fun save(connection: HttpURLConnection, to: File) = connection.inputStream.use { input -> to.outputStream().use(input::copyTo) }
 
-    /** Sends [body] with PUT when given. */
-    private fun <T> request(path: String, body: String? = null, read: (HttpURLConnection) -> T): T {
+    private fun <T> request(path: String, method: String = "GET", body: String? = null, read: (HttpURLConnection) -> T): T {
         val connection = URL("$base/$path").openConnection() as HttpURLConnection
         try {
             connection.connectTimeout = 10_000
             connection.readTimeout = 30_000
-            connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.requestMethod = method
+            token?.let { connection.setRequestProperty("Authorization", "Bearer $it") }
             if (body != null) {
-                connection.requestMethod = "PUT"
                 connection.doOutput = true
                 connection.setRequestProperty("Content-Type", "application/json")
                 connection.outputStream.use { it.write(body.toByteArray()) }
             }
             val code = connection.responseCode
-            if (code !in 200..299) throw ServerException(code)
+            if (code !in 200..299) {
+                // Only quire-server answers in plain text, so proxy error pages are never shown.
+                val reason = connection.errorStream?.takeIf { connection.contentType.orEmpty().startsWith("text/plain") }
+                    ?.reader()?.use { it.readText() }?.takeIf { it.isNotBlank() }
+                throw ServerException(code, reason)
+            }
             return read(connection)
         } finally {
             connection.disconnect()

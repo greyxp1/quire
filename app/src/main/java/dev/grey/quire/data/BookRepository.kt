@@ -241,13 +241,21 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
 
     private fun client() = settings.server.value?.let { ServerClient(it.url, it.token) }
 
-    /** Checks [url] and [token] with the server and syncs once they work, or returns why they do not. */
-    suspend fun connect(url: String, token: String): String? = withContext(Dispatchers.IO) {
-        val account = ServerAccount(url.trim().trimEnd('/'), token.trim(), "")
-        val user = try {
-            ServerClient(account.url, account.token).me()
+    /**
+     * Signs in to the server at [url], first creating the account when the server's [passcode] is given,
+     * and syncs once signed in. Returns why it failed otherwise.
+     */
+    suspend fun signIn(url: String, name: String, password: String, passcode: String? = null): String? = withContext(Dispatchers.IO) {
+        val account = try {
+            val client = ServerClient(url)
+            if (passcode == null) client.login(name.trim(), password) else client.register(name.trim(), password, passcode.trim())
         } catch (e: ServerException) {
-            return@withContext if (e.code == 401) "Wrong token" else "No Quire server at this address"
+            return@withContext when {
+                e.code == 401 -> "Wrong name or password"
+                e.code == 404 -> "No Quire server at this address"
+                e.reason != null && e.code < 500 -> e.reason
+                else -> "The server could not sign you in"
+            }
         } catch (_: MalformedURLException) {
             return@withContext "Invalid address"
         } catch (_: JSONException) {
@@ -255,20 +263,40 @@ class BookRepository(private val context: Context, val dao: BookDao, private val
         } catch (_: Exception) {
             return@withContext "Could not reach the server"
         }
-        settings.setServer(account.copy(user = user))
+        settings.setServer(account)
         scope.launch { sync() }
         null
     }
 
-    /** Forgets the server and its undownloaded books. Downloaded ones stay readable offline. */
-    suspend fun disconnect() = withContext(Dispatchers.IO) {
+    /** Ends this device's session and forgets the server's undownloaded books. Downloaded ones stay readable offline. */
+    suspend fun signOut() {
+        val client = client()
+        forgetServer()
+        client?.let { scope.launch(Dispatchers.IO) { runCatching { it.logout() } } }
+    }
+
+    private suspend fun forgetServer() = withContext(Dispatchers.IO) {
         settings.setServer(null)
         dao.serverBooks().filter { it.isRemote }.forEach { delete(it) }
     }
 
+    /** Everyone with an account on the server, for admins. */
+    suspend fun serverUsers(): List<ServerUser> = admin { it.users() }
+
+    suspend fun resetPassword(user: ServerUser, password: String) = admin { it.resetPassword(user.id, password) }
+
+    suspend fun removeUser(user: ServerUser) = admin { it.deleteUser(user.id) }
+
+    private suspend fun <T> admin(call: (ServerClient) -> T): T = withContext(Dispatchers.IO) { call(client() ?: error("Not signed in")) }
+
     private suspend fun syncServer() {
-        val client = client() ?: return
-        val entries = runCatching { client.books() }.getOrElse { return }
+        val account = settings.server.value ?: return
+        val client = ServerClient(account.url, account.token)
+        val entries = runCatching { client.books() }.getOrElse {
+            // The session ended elsewhere, such as by a password reset, so show the sign in form again.
+            if ((it as? ServerException)?.code == 401 && settings.server.value == account) forgetServer()
+            return
+        }
         val books = dao.serverBooks().associateBy { it.serverId }
         val found = entries.mapTo(HashSet()) { it.id }
         books.values.filter { it.isRemote && it.serverId !in found }.forEach { delete(it) }

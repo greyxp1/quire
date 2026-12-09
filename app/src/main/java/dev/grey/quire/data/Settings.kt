@@ -34,8 +34,8 @@ fun parseHex(value: String): Color? {
     return Color(if (hex.length == 6) argb or 0xFF000000 else argb)
 }
 
-/** [user] is the name the server knows the token by, cached from the last successful connect. */
-data class ServerAccount(val url: String, val token: String, val user: String)
+/** A signed in Quire server session. */
+data class ServerAccount(val url: String, val token: String, val user: String, val isAdmin: Boolean)
 
 class SettingsStore(private val context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -50,10 +50,12 @@ class SettingsStore(private val context: Context) {
     }
 
     private val _server = MutableStateFlow(
-        prefs.getString("server_url", null)?.let { ServerAccount(it, prefs.getString("server_token", null).orEmpty(), prefs.getString("server_user", null).orEmpty()) },
+        prefs.getString("server_url", null)?.let {
+            ServerAccount(it, prefs.getString("server_token", null).orEmpty(), prefs.getString("server_user", null).orEmpty(), prefs.getBoolean("server_is_admin", false))
+        },
     )
 
-    /** The connected Quire server, or null. */
+    /** The signed in Quire server, or null. */
     val server = _server.asStateFlow()
 
     fun setServer(account: ServerAccount?) {
@@ -63,10 +65,12 @@ class SettingsStore(private val context: Context) {
                 remove("server_url")
                 remove("server_token")
                 remove("server_user")
+                remove("server_is_admin")
             } else {
                 putString("server_url", account.url)
                 putString("server_token", account.token)
                 putString("server_user", account.user)
+                putBoolean("server_is_admin", account.isAdmin)
             }
         }
     }

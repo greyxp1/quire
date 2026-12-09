@@ -336,33 +336,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         }
     }
 
-    if (showToc) {
-        ModalBottomSheet(onDismissRequest = { showToc = false }) {
-            val entries by produceState<List<TocEntry>?>(null) {
-                value = controller.toc().ifEmpty {
-                    List(controller.chapterCount) { TocEntry(bookId, it, controller.chapterTitle(it), 0, it, null) }
-                }
-            }
-            entries?.let { list ->
-                val active = list.indexOfLast { it.chapterIndex <= current.chapter }.coerceAtLeast(0)
-                LazyColumn(state = rememberLazyListState((active - 3).coerceAtLeast(0))) {
-                    itemsIndexed(list, key = { _, e -> e.position }) { i, entry ->
-                        Text(
-                            entry.title,
-                            Modifier.fillMaxWidth()
-                                .clickable {
-                                    controller.jumpToEntry(entry, current)
-                                    showToc = false
-                                }
-                                .padding(start = 24.dp + 16.dp * entry.depth, end = 24.dp, top = 12.dp, bottom = 12.dp),
-                            fontWeight = if (i == active) FontWeight.Bold else null,
-                            color = if (i == active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-    }
+    if (showToc) TocSheet(bookId, controller, current) { showToc = false }
 
     if (showSettings) SettingsSheet(app.settings, settings, onDismiss = { showSettings = false })
 
@@ -373,6 +347,38 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     }
 
     selection?.let { DefinitionSheet(it.word, app) { selection = null } }
+}
+
+// Kept out of ReaderScreen so reader updates, such as word counts arriving, skip it. Recomposing the
+// sheet cancels drags and flings in its list.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TocSheet(bookId: Long, controller: ReaderController, current: Position, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        val entries by produceState<List<TocEntry>?>(null) {
+            value = controller.toc().ifEmpty {
+                List(controller.chapterCount) { TocEntry(bookId, it, controller.chapterTitle(it), 0, it, null) }
+            }
+        }
+        entries?.let { list ->
+            val active = list.indexOfLast { it.chapterIndex <= current.chapter }.coerceAtLeast(0)
+            LazyColumn(state = rememberLazyListState((active - 3).coerceAtLeast(0))) {
+                itemsIndexed(list, key = { _, e -> e.position }) { i, entry ->
+                    Text(
+                        entry.title,
+                        Modifier.fillMaxWidth()
+                            .clickable {
+                                controller.jumpToEntry(entry, current)
+                                onDismiss()
+                            }
+                            .padding(start = 24.dp + 16.dp * entry.depth, end = 24.dp, top = 12.dp, bottom = 12.dp),
+                        fontWeight = if (i == active) FontWeight.Bold else null,
+                        color = if (i == active) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

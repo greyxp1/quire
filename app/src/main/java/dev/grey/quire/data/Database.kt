@@ -59,8 +59,9 @@ data class TocEntry(
 )
 
 /**
- * One stretch of reading. [activeMs] excludes idle pauses, and [wordsRead] with [readingMs]
- * covers only natural forward reading at a plausible speed, which is what speed estimates use.
+ * One book's reading on one reading day as defined by [dev.grey.quire.stats.readingDay]. [activeMs]
+ * excludes idle pauses, and [wordsRead] with [readingMs] covers only natural forward reading at a
+ * plausible speed, which is what speed estimates use.
  */
 @Entity(
     tableName = "reading_sessions",

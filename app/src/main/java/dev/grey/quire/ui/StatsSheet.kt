@@ -26,10 +26,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.grey.quire.data.BookDao
 import dev.grey.quire.data.ReadingTotals
 import dev.grey.quire.stats.formatMinutes
+import dev.grey.quire.stats.readingDay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import java.text.NumberFormat
+import java.time.ZoneId
 import kotlin.math.roundToInt
 
 private const val PAGE = 30
@@ -72,15 +74,15 @@ fun StatsSheet(bookId: Long, dao: BookDao, outlook: BookOutlook, onDismiss: () -
             if (all.readingMs > 0) item { Stat("Average speed", "${(all.wordsRead * 60_000.0 / all.readingMs).roundToInt()} wpm") }
             item { Stat("Books", numbers.format(all.books)) }
 
-            if (recent.isNotEmpty()) item { Heading("Sessions") }
+            if (recent.isNotEmpty()) item { Heading("Days") }
             items(recent, key = { it.id }) { s ->
                 val small = MaterialTheme.typography.bodyMedium
                 Row(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                     Text(
                         DateUtils.formatDateTime(
                             context,
-                            s.startedAt,
-                            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH,
+                            readingDay(s.startedAt).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli(),
+                            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_ABBREV_MONTH,
                         ),
                         Modifier.weight(1f),
                         style = small,

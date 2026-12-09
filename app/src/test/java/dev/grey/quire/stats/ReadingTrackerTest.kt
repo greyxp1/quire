@@ -3,6 +3,9 @@ package dev.grey.quire.stats
 import dev.grey.quire.data.SpeedSample
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 
 class ReadingTrackerTest {
     private val second = 1_000L
@@ -120,5 +123,21 @@ class ReadingTrackerTest {
         assertEquals("12 min", formatMinutes(12.0))
         assertEquals("2 h", formatMinutes(120.0))
         assertEquals("3 h 21 min", formatMinutes(200.4))
+    }
+
+    @Test
+    fun readingDaysStartAtSixInTheMorning() {
+        val zone = ZoneId.of("America/Toronto")
+        fun day(time: String) = readingDay(LocalDateTime.parse(time).atZone(zone).toInstant().toEpochMilli(), zone)
+        val dec8 = LocalDate.of(2026, 12, 8)
+        // Evening and after-midnight reading merge into one day, which ends just before 6 AM.
+        assertEquals(dec8, day("2026-12-08T06:00"))
+        assertEquals(dec8, day("2026-12-08T23:30"))
+        assertEquals(dec8, day("2026-12-09T02:00"))
+        assertEquals(dec8, day("2026-12-09T05:59:59.999"))
+        assertEquals(dec8.plusDays(1), day("2026-12-09T06:00"))
+        // Clocks spring forward at 2 AM here, and the day still turns at 6 AM local time.
+        assertEquals(LocalDate.of(2026, 3, 7), day("2026-03-08T05:59"))
+        assertEquals(LocalDate.of(2026, 3, 8), day("2026-03-08T06:00"))
     }
 }

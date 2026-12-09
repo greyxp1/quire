@@ -17,6 +17,7 @@ import dev.grey.quire.epub.ReaderBlock
 import dev.grey.quire.epub.entryStream
 import dev.grey.quire.epub.parseChapter
 import dev.grey.quire.stats.ReadingTracker
+import dev.grey.quire.stats.readingDay
 import dev.grey.quire.stats.readingSpeed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -35,8 +36,9 @@ private const val CACHE_CHAPTERS = 7
 private const val WINDOW_CHAPTERS = 4
 private const val EDGE_ITEMS = 8
 
-// Returning within this long continues the previous session instead of starting another.
-private const val SESSION_MERGE_MS = 5 * 60_000L
+// Shared by every reader so one that opens after another closes sees the reading day it wrote.
+private val sessionWrites = Mutex()
+
 private const val SPEED_SAMPLES = 20
 private const val MIN_SESSION_MS = 5_000L
 
@@ -91,6 +93,8 @@ class ReaderController(
         chapters = chapterFlow.first()
         if (chapters.isEmpty()) return@launch
         zip = withContext(Dispatchers.IO) { ZipFile(repo.bookFile(b)) }
+        session = sessionWrites.withLock { repo.dao.sessions(bookId, 1).first().firstOrNull() }
+            ?.takeIf { readingDay(it.startedAt) == readingDay(now()) }
         // Stats load before the book shows so reading positions map to words from the start.
         stats = chapters
         launch { chapterFlow.collect { stats = it } }
@@ -235,7 +239,7 @@ class ReaderController(
     }
 
     private val tracker = ReadingTracker()
-    private val writes = Mutex()
+    // Totals of the reading day this reader continues, to which the tracker's counts are added.
     private var session: ReadingSession? = null
     private val sessionIds = HashMap<Long, Long>()
     private var jumping = false
@@ -243,28 +247,29 @@ class ReaderController(
     private var allSpeed by mutableStateOf(emptyList<SpeedSample>())
     private var live by mutableStateOf(SpeedSample(0, 0))
 
-    /** Rolling words per minute including the session in progress. */
+    /** Rolling words per minute including the reading day in progress. */
     val wpm by derivedStateOf { readingSpeed(listOf(live) + bookSpeed, listOf(live) + allSpeed) }
 
     private fun now() = System.currentTimeMillis()
 
     private fun updateLive() {
-        live = SpeedSample(tracker.wordsRead, tracker.readingMs)
+        val base = session
+        live = SpeedSample((base?.wordsRead ?: 0) + tracker.wordsRead, (base?.readingMs ?: 0) + tracker.readingMs)
     }
 
     fun resumeReading(position: Position) {
         val words = wordsAt(position) ?: return
         val now = now()
         val last = session
-        if (last == null || now - last.endedAt > SESSION_MERGE_MS) {
+        if (last == null || readingDay(last.startedAt) != readingDay(now)) {
             tracker.reset()
             session = ReadingSession(
                 bookId = bookId, startedAt = now, endedAt = now, activeMs = 0, readingMs = 0, wordsRead = 0,
                 startChapter = position.chapter, endChapter = position.chapter,
             )
-            updateLive()
-            loadSpeed()
         }
+        updateLive()
+        loadSpeed()
         tracker.resume(now, words)
     }
 
@@ -289,32 +294,31 @@ class ReaderController(
         updateLive()
     }
 
-    /** Writes the current session once it has lasted long enough to matter. */
+    /** Writes the reading day's totals once this reader has been active long enough to matter. */
     fun flush(position: Position) {
-        val current = session ?: return
+        val base = session ?: return
         if (tracker.activeMs < MIN_SESSION_MS) return
-        val updated = current.copy(
+        val updated = base.copy(
             endedAt = now(),
-            activeMs = tracker.activeMs,
-            readingMs = tracker.readingMs,
-            wordsRead = tracker.wordsRead,
+            activeMs = base.activeMs + tracker.activeMs,
+            readingMs = base.readingMs + tracker.readingMs,
+            wordsRead = base.wordsRead + tracker.wordsRead,
             endChapter = position.chapter,
         )
-        session = updated
         saveScope.launch {
-            writes.withLock {
-                // Sessions are keyed by start time here so their row id never crosses threads.
-                val id = sessionIds[updated.startedAt] ?: 0L
+            sessionWrites.withLock {
+                // Rows are keyed by start time here so their id never crosses threads.
+                val id = sessionIds[updated.startedAt] ?: updated.id
                 val inserted = repo.dao.upsert(updated.copy(id = id))
                 if (id == 0L) sessionIds[updated.startedAt] = inserted
             }
         }
     }
 
-    /** Loads past sessions after pending writes, leaving out the new session that [live] covers. */
+    /** Loads past reading days after pending writes, leaving out the one that [live] covers. */
     private fun loadSpeed() = scope.launch {
-        writes.withLock {
-            val exclude = session?.let { sessionIds[it.startedAt] } ?: 0L
+        sessionWrites.withLock {
+            val exclude = session?.let { sessionIds[it.startedAt] ?: it.id } ?: 0L
             bookSpeed = repo.dao.speed(bookId, exclude, SPEED_SAMPLES)
             allSpeed = repo.dao.speed(null, exclude, SPEED_SAMPLES)
         }

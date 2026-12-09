@@ -1,6 +1,10 @@
 package dev.grey.quire.stats
 
 import dev.grey.quire.data.SpeedSample
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
@@ -144,6 +148,13 @@ class ReadingTracker {
         gestureAt = now
     }
 }
+
+private const val DAY_START_HOUR = 6L
+
+/** The date whose reading day contains [at]. Days start at 6 AM, so late-night reading counts toward the evening before. */
+fun readingDay(at: Long, zone: ZoneId = ZoneId.systemDefault()): LocalDate =
+    // Wall-clock arithmetic keeps the boundary at 6 AM local time across daylight saving changes.
+    LocalDateTime.ofInstant(Instant.ofEpochMilli(at), zone).minusHours(DAY_START_HOUR).toLocalDate()
 
 private const val SPEED_DECAY = 0.85
 private const val MIN_SPEED_MS = 120_000L

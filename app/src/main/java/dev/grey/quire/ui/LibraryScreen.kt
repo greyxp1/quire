@@ -1,7 +1,6 @@
 package dev.grey.quire.ui
 
 import android.net.Uri
-import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -12,15 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.materialIcon
 import androidx.compose.material.icons.materialPath
@@ -54,6 +52,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -121,10 +120,16 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
             },
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp)) {
+            LazyVerticalGrid(
+                GridCells.Adaptive(104.dp),
+                Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 items(books, key = { it.id }) { book ->
                     Box {
-                        BookRow(
+                        BookCover(
                             book,
                             repo,
                             Modifier.combinedClickable(onClick = { onOpen(book.id) }, onLongClick = { menuFor = book }),
@@ -202,30 +207,19 @@ fun LibraryScreen(repo: BookRepository, onOpen: (Long) -> Unit) {
 }
 
 @Composable
-private fun BookRow(book: Book, repo: BookRepository, modifier: Modifier) {
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        val coverModifier = Modifier.size(52.dp, 78.dp).clip(RoundedCornerShape(4.dp))
-        val cover = repo.coverFile(book)
-        if (cover != null) {
-            AsyncImage(cover, null, coverModifier, contentScale = ContentScale.Crop)
-        } else {
-            Box(coverModifier.background(MaterialTheme.colorScheme.surfaceContainerHighest))
-        }
-        Spacer(Modifier.width(16.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(book.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            book.author?.let {
-                Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-            }
-            Spacer(Modifier.height(2.dp))
-            val read = book.lastReadAt?.let { DateUtils.getRelativeTimeSpanString(it).toString() }
+private fun BookCover(book: Book, repo: BookRepository, clickable: Modifier) {
+    val modifier = Modifier.fillMaxWidth().aspectRatio(2f / 3f).clip(RoundedCornerShape(6.dp)).then(clickable)
+    val cover = repo.coverFile(book)
+    if (cover != null) {
+        AsyncImage(cover, book.title, modifier, contentScale = ContentScale.Crop)
+    } else {
+        Box(modifier.background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(12.dp), Alignment.Center) {
             Text(
-                listOfNotNull("${(book.progress * 100).toInt()}%", read).joinToString("    "),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                book.title,
+                style = MaterialTheme.typography.titleSmall,
+                textAlign = TextAlign.Center,
+                maxLines = 6,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

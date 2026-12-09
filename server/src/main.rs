@@ -1,3 +1,4 @@
+mod auth;
 mod books;
 mod db;
 mod http;
@@ -5,18 +6,28 @@ mod state;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::HashMap, env, fs, path::PathBuf, process::ExitCode, sync::Mutex};
+use std::{
+    collections::HashMap,
+    env, fs,
+    io::{self, BufRead},
+    path::PathBuf,
+    process::ExitCode,
+    sync::Mutex,
+};
 
 const USAGE: &str = "\
 Usage:
-  quire-server serve [--listen ADDR] [--data-dir DIR] [--books-dir DIR]
-  quire-server invite NAME [--data-dir DIR]
+  quire-server serve [--listen ADDR] [--data-dir DIR] [--books-dir DIR] [--join-code CODE | --join-code-file FILE]
+  quire-server join-code [--data-dir DIR] [--join-code CODE | --join-code-file FILE]
   quire-server users [--data-dir DIR]
-  quire-server revoke NAME [--data-dir DIR]
+  quire-server set-password NAME [--data-dir DIR]
+  quire-server make-admin NAME [--data-dir DIR]
 
-Options fall back to QUIRE_LISTEN, QUIRE_DATA_DIR and QUIRE_BOOKS_DIR, then to 127.0.0.1:8080,
-/var/lib/quire and the books folder in the data directory. invite prints a new token for NAME,
-replacing any earlier one, and revoke disables it while keeping NAME's reading history.
+Options fall back to QUIRE_LISTEN, QUIRE_DATA_DIR, QUIRE_BOOKS_DIR, QUIRE_JOIN_CODE and
+QUIRE_JOIN_CODE_FILE, then to 127.0.0.1:8080, /var/lib/quire and the books and join-code files in
+the data directory. A missing join-code file is created with a new passcode, which people enter
+once to join. set-password reads the password from standard input, creates NAME if needed and
+signs NAME out everywhere.
 ";
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -56,10 +67,16 @@ fn run() -> Result<(), Error> {
             None => return Err(format!("unexpected argument {arg}").into()),
         }
     }
-    let allowed: &[&str] = if command == "serve" {
-        &["listen", "data-dir", "books-dir"]
-    } else {
-        &["data-dir"]
+    let allowed: &[&str] = match command.as_str() {
+        "serve" => &[
+            "listen",
+            "data-dir",
+            "books-dir",
+            "join-code",
+            "join-code-file",
+        ],
+        "join-code" => &["data-dir", "join-code", "join-code-file"],
+        _ => &["data-dir"],
     };
     if let Some(key) = opts.keys().find(|key| !allowed.contains(&key.as_str())) {
         return Err(format!("unknown option --{key}\n\n{USAGE}").into());
@@ -67,6 +84,16 @@ fn run() -> Result<(), Error> {
     let opt = |key: &str, var: &str| opts.get(key).cloned().or_else(|| env::var(var).ok());
     let data_dir =
         PathBuf::from(opt("data-dir", "QUIRE_DATA_DIR").unwrap_or_else(|| "/var/lib/quire".into()));
+    let join_code = || -> Result<String, Error> {
+        match opt("join-code", "QUIRE_JOIN_CODE") {
+            Some(code) if code.trim().is_empty() => Err("the join code is empty".into()),
+            Some(code) => Ok(code.trim().to_owned()),
+            None => auth::join_code(
+                &opt("join-code-file", "QUIRE_JOIN_CODE_FILE")
+                    .map_or_else(|| data_dir.join("join-code"), PathBuf::from),
+            ),
+        }
+    };
 
     match (command.as_str(), name) {
         ("serve", None) => {
@@ -83,17 +110,41 @@ fn run() -> Result<(), Error> {
                 db: Mutex::new(db::open(&data_dir)?),
                 books_dir,
                 tz: jiff::tz::TimeZone::system(),
+                join_code: join_code()?,
             });
             tokio::runtime::Runtime::new()?.block_on(http::serve(&listen, app))?;
         }
-        ("invite", Some(name)) => println!("{}", db::invite(&db::open(&data_dir)?, &name)?),
+        ("join-code", None) => println!("{}", join_code()?),
         ("users", None) => {
-            for (name, active) in db::users(&db::open(&data_dir)?)? {
-                println!("{name}{}", if active { "" } else { " (revoked)" });
+            for account in auth::accounts(&db::open(&data_dir)?)? {
+                let user = account.user;
+                println!(
+                    "{}{}",
+                    user.name,
+                    if user.is_admin { " (admin)" } else { "" }
+                );
             }
         }
-        ("revoke", Some(name)) => {
-            if !db::revoke(&db::open(&data_dir)?, &name)? {
+        ("set-password", Some(name)) => {
+            let mut password = String::new();
+            io::stdin().lock().read_line(&mut password)?;
+            let password = password.trim_end_matches(['\r', '\n']);
+            if password.is_empty() {
+                return Err("the password is empty".into());
+            }
+            let hash = auth::hash_password(password)?;
+            let mut conn = db::open(&data_dir)?;
+            match auth::find(&conn, &name)? {
+                Some((user, _)) => {
+                    auth::set_password(&mut conn, user.id, &hash)?;
+                }
+                None => {
+                    auth::create_user(&conn, &name, &hash)?;
+                }
+            }
+        }
+        ("make-admin", Some(name)) => {
+            if !auth::make_admin(&db::open(&data_dir)?, &name)? {
                 return Err(format!("no user named {name}").into());
             }
         }

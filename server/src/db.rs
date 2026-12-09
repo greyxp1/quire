@@ -1,17 +1,25 @@
 use std::{fmt::Write, fs, path::Path};
 
-use rusqlite::{Connection, OptionalExtension, params};
-use serde::Serialize;
-use sha2::{Digest, Sha256};
+use rusqlite::{Connection, Transaction};
 
 use crate::Error;
+
+const VERSION: i64 = 1;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL UNIQUE,
-    token_hash BLOB UNIQUE
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_hash TEXT,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash BLOB PRIMARY KEY,
+    user_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user ON sessions (user_id);
 CREATE TABLE IF NOT EXISTS books (
     id TEXT PRIMARY KEY,
     rel_path TEXT NOT NULL,
@@ -50,19 +58,40 @@ CREATE TABLE IF NOT EXISTS days (
 );
 ";
 
-#[derive(Clone, Serialize)]
-pub struct User {
-    pub id: i64,
-    pub name: String,
-}
-
 /// WAL lets the CLI change users while the server is running.
 pub fn open(data_dir: &Path) -> Result<Connection, Error> {
     fs::create_dir_all(data_dir)?;
-    let conn = Connection::open(data_dir.join("quire.db"))?;
+    let mut conn = Connection::open(data_dir.join("quire.db"))?;
     conn.pragma_update_and_check(None, "journal_mode", "wal", |_| Ok(()))?;
-    conn.execute_batch(SCHEMA)?;
+    let tx = conn.transaction()?;
+    if tx.pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))? == 0 {
+        migrate_tokens(&tx)?;
+    }
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "user_version", VERSION)?;
+    tx.commit()?;
     Ok(conn)
+}
+
+/// Rebuilds users from the invite token layout, keeping ids so reading history stays attached.
+/// They sign in again once they have a password.
+fn migrate_tokens(tx: &Transaction) -> rusqlite::Result<()> {
+    let legacy = tx
+        .prepare("SELECT 1 FROM pragma_table_info('users') WHERE name = 'token_hash'")?
+        .exists([])?;
+    if legacy {
+        tx.execute_batch(&format!("ALTER TABLE users RENAME TO old_users; {SCHEMA}"))?;
+        tx.execute(
+            "INSERT INTO users (id, name, created_at) SELECT id, name, ?1 FROM old_users",
+            [now_ms()],
+        )?;
+        tx.execute_batch("DROP TABLE old_users")?;
+    }
+    Ok(())
+}
+
+pub fn now_ms() -> i64 {
+    jiff::Timestamp::now().as_millisecond()
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -72,46 +101,4 @@ pub fn hex(bytes: &[u8]) -> String {
             let _ = write!(s, "{b:02x}");
             s
         })
-}
-
-fn token_hash(token: &str) -> Vec<u8> {
-    Sha256::digest(token.as_bytes()).to_vec()
-}
-
-/// Creates `name` or replaces their token, returning the new token. Only its hash is stored.
-pub fn invite(conn: &Connection, name: &str) -> Result<String, Error> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)?;
-    let token = hex(&bytes);
-    conn.execute(
-        "INSERT INTO users (name, token_hash) VALUES (?1, ?2)
-         ON CONFLICT (name) DO UPDATE SET token_hash = excluded.token_hash",
-        params![name, token_hash(&token)],
-    )?;
-    Ok(token)
-}
-
-/// Names with whether each still has a token.
-pub fn users(conn: &Connection) -> rusqlite::Result<Vec<(String, bool)>> {
-    conn.prepare("SELECT name, token_hash IS NOT NULL FROM users ORDER BY name")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect()
-}
-
-pub fn revoke(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
-    Ok(conn.execute("UPDATE users SET token_hash = NULL WHERE name = ?1", [name])? > 0)
-}
-
-pub fn authenticate(conn: &Connection, token: &str) -> rusqlite::Result<Option<User>> {
-    conn.query_row(
-        "SELECT id, name FROM users WHERE token_hash = ?1",
-        [token_hash(token)],
-        |row| {
-            Ok(User {
-                id: row.get(0)?,
-                name: row.get(1)?,
-            })
-        },
-    )
-    .optional()
 }

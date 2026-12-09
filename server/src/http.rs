@@ -7,16 +7,17 @@ use axum::{
     http::{HeaderMap, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{delete, get, post},
 };
 use jiff::tz::TimeZone;
 use rusqlite::Connection;
+use serde::Deserialize;
 use serde_json::json;
 use tokio_util::io::ReaderStream;
 
 use crate::{
+    auth::{self, User},
     books::{self, lock},
-    db::{self, User},
     state,
 };
 
@@ -24,6 +25,7 @@ pub struct Inner {
     pub db: Mutex<Connection>,
     pub books_dir: PathBuf,
     pub tz: TimeZone,
+    pub join_code: String,
 }
 
 #[derive(Clone)]
@@ -34,7 +36,7 @@ impl App {
         Self(Arc::new(inner))
     }
 
-    /// Runs database and file work off the async workers.
+    /// Runs database, password and file work off the async workers.
     async fn run<T: Send + 'static>(
         &self,
         f: impl FnOnce(&Inner) -> Result<T, ApiError> + Send + 'static,
@@ -58,6 +60,8 @@ pub enum ApiError {
     Unauthorized,
     NotFound,
     BadRequest(String),
+    Forbidden(&'static str),
+    Conflict(&'static str),
     Internal(String),
 }
 
@@ -77,6 +81,8 @@ impl IntoResponse for ApiError {
                 .into_response(),
             Self::NotFound => StatusCode::NOT_FOUND.into_response(),
             Self::BadRequest(message) => (StatusCode::BAD_REQUEST, message).into_response(),
+            Self::Forbidden(message) => (StatusCode::FORBIDDEN, message).into_response(),
+            Self::Conflict(message) => (StatusCode::CONFLICT, message).into_response(),
             Self::Internal(message) => {
                 eprintln!("{message}");
                 StatusCode::INTERNAL_SERVER_ERROR.into_response()
@@ -88,12 +94,18 @@ impl IntoResponse for ApiError {
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/me", get(me))
+        .route("/auth/logout", post(logout))
+        .route("/admin/users", get(users))
+        .route("/admin/users/{id}", delete(delete_user))
+        .route("/admin/users/{id}/reset-password", post(reset_password))
         .route("/books", get(list))
         .route("/books/{id}/cover", get(cover))
         .route("/books/{id}/file", get(file))
         .route("/books/{id}/state", get(get_state).put(put_state))
         .route("/books/{id}/stats", get(stats))
-        .layer(middleware::from_fn_with_state(app.clone(), auth))
+        .layer(middleware::from_fn_with_state(app.clone(), authenticate))
+        .route("/auth/register", post(register))
+        .route("/auth/login", post(login))
         .with_state(app)
 }
 
@@ -103,24 +115,159 @@ pub async fn serve(listen: &str, app: App) -> std::io::Result<()> {
     axum::serve(listener, router(app)).await
 }
 
-async fn auth(State(app): State<App>, mut req: Request, next: Next) -> Result<Response, ApiError> {
-    let token = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .ok_or(ApiError::Unauthorized)?
-        .to_owned();
+fn bearer(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+        .map(str::to_owned)
+}
+
+async fn authenticate(
+    State(app): State<App>,
+    mut req: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    let token = bearer(req.headers()).ok_or(ApiError::Unauthorized)?;
     let user = app
-        .run(move |app| Ok(db::authenticate(&lock(&app.db), &token)?))
+        .run(move |app| Ok(auth::authenticate(&lock(&app.db), &token)?))
         .await?
         .ok_or(ApiError::Unauthorized)?;
     req.extensions_mut().insert(user);
     Ok(next.run(req).await)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Credentials {
+    name: String,
+    password: String,
+    #[serde(default)]
+    join_code: String,
+}
+
+#[derive(Deserialize)]
+struct NewPassword {
+    password: String,
+}
+
+fn signed_in(user: User, token: String) -> Json<serde_json::Value> {
+    Json(json!({ "id": user.id, "name": user.name, "isAdmin": user.is_admin, "token": token }))
+}
+
+fn check_password(password: &str) -> Result<(), ApiError> {
+    if password.is_empty() {
+        return Err(ApiError::BadRequest("Choose a password".into()));
+    }
+    Ok(())
+}
+
+async fn register(
+    State(app): State<App>,
+    Json(c): Json<Credentials>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    app.run(move |app| {
+        if !auth::same_secret(c.join_code.trim(), &app.join_code) {
+            return Err(ApiError::Forbidden("Wrong passcode"));
+        }
+        let name = c.name.trim();
+        if name.is_empty() {
+            return Err(ApiError::BadRequest("Choose a name".into()));
+        }
+        check_password(&c.password)?;
+        let hash = auth::hash_password(&c.password)?;
+        let conn = lock(&app.db);
+        let user = auth::create_user(&conn, name, &hash)?
+            .ok_or(ApiError::Conflict("That name is taken"))?;
+        let token = auth::create_session(&conn, user.id)?;
+        Ok(signed_in(user, token))
+    })
+    .await
+}
+
+async fn login(
+    State(app): State<App>,
+    Json(c): Json<Credentials>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    app.run(move |app| {
+        let found = auth::find(&lock(&app.db), c.name.trim())?;
+        let Some((user, Some(hash))) = found else {
+            return Err(ApiError::Unauthorized);
+        };
+        // Hashing takes a while, so it runs without holding the database.
+        if !auth::verify_password(&c.password, &hash) {
+            return Err(ApiError::Unauthorized);
+        }
+        let token = auth::create_session(&lock(&app.db), user.id)?;
+        Ok(signed_in(user, token))
+    })
+    .await
+}
+
+async fn logout(State(app): State<App>, headers: HeaderMap) -> Result<StatusCode, ApiError> {
+    let token = bearer(&headers).ok_or(ApiError::Unauthorized)?;
+    app.run(move |app| Ok(auth::end_session(&lock(&app.db), &token)?))
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn me(Extension(user): Extension<User>) -> Json<User> {
     Json(user)
+}
+
+fn require_admin(user: &User) -> Result<(), ApiError> {
+    if !user.is_admin {
+        return Err(ApiError::Forbidden("Only admins can manage users"));
+    }
+    Ok(())
+}
+
+async fn users(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+) -> Result<Response, ApiError> {
+    require_admin(&user)?;
+    let users = app.run(|app| Ok(auth::accounts(&lock(&app.db))?)).await?;
+    Ok(Json(json!({ "users": users })).into_response())
+}
+
+async fn delete_user(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    require_admin(&user)?;
+    if id == user.id {
+        return Err(ApiError::BadRequest("You cannot remove yourself".into()));
+    }
+    if !app
+        .run(move |app| Ok(auth::delete_user(&mut lock(&app.db), id)?))
+        .await?
+    {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn reset_password(
+    State(app): State<App>,
+    Extension(user): Extension<User>,
+    Path(id): Path<i64>,
+    Json(body): Json<NewPassword>,
+) -> Result<StatusCode, ApiError> {
+    require_admin(&user)?;
+    check_password(&body.password)?;
+    let found = app
+        .run(move |app| {
+            let hash = auth::hash_password(&body.password)?;
+            Ok(auth::set_password(&mut lock(&app.db), id, &hash)?)
+        })
+        .await?;
+    if !found {
+        return Err(ApiError::NotFound);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn list(State(app): State<App>) -> Result<Response, ApiError> {

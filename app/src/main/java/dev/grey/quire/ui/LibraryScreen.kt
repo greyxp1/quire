@@ -4,6 +4,13 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -119,11 +126,13 @@ fun LibraryScreen(repo: BookRepository, folder: String?, onFolderChange: (String
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        folder?.substringAfterLast('/') ?: "Library",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    AnimatedContent(
+                        targetState = folder?.substringAfterLast('/') ?: "Library",
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                        label = "libraryTitle",
+                    ) { title ->
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 },
                 navigationIcon = {
                     if (folder != null) {
@@ -153,67 +162,80 @@ fun LibraryScreen(repo: BookRepository, folder: String?, onFolderChange: (String
             },
             modifier = Modifier.fillMaxSize().padding(padding),
         ) {
-            LazyVerticalGrid(
-                GridCells.Adaptive(104.dp),
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                items(level.folders, key = { "folder:${it.path}" }) { sub ->
-                    FolderCard(sub, repo, onClick = { onFolderChange(sub.path) })
-                }
-                items(level.books, key = { it.id }) { book ->
-                    val open = {
-                        if (!book.isRemote) {
-                            onOpen(book.id)
-                        } else {
-                            lastTapped = book.id
-                            if (book.id !in downloading) scope.launch {
-                                repo.download(book)
-                                    .onSuccess { if (lastTapped == book.id) onOpen(book.id) }
-                                    .onFailure { snackbar.showSnackbar("Could not download ${book.title}") }
+            AnimatedContent(
+                targetState = folder,
+                transitionSpec = {
+                    val deeper = folderDepth(targetState) > folderDepth(initialState)
+                    val offset = { size: Int -> if (deeper) size / 6 else -size / 6 }
+                    (slideInHorizontally(tween(220), offset) + fadeIn(tween(220))) togetherWith
+                        (slideOutHorizontally(tween(180)) { -offset(it) } + fadeOut(tween(140)))
+                },
+                modifier = Modifier.fillMaxSize(),
+                label = "libraryFolder",
+            ) { visibleFolder ->
+                val visibleLevel = remember(books, visibleFolder) { libraryLevel(books, visibleFolder) }
+                LazyVerticalGrid(
+                    GridCells.Adaptive(104.dp),
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    items(visibleLevel.folders, key = { "folder:${it.path}" }) { sub ->
+                        FolderCard(sub, repo, onClick = { onFolderChange(sub.path) })
+                    }
+                    items(visibleLevel.books, key = { it.id }) { book ->
+                        val open = {
+                            if (!book.isRemote) {
+                                onOpen(book.id)
+                            } else {
+                                lastTapped = book.id
+                                if (book.id !in downloading) scope.launch {
+                                    repo.download(book)
+                                        .onSuccess { if (lastTapped == book.id) onOpen(book.id) }
+                                        .onFailure { snackbar.showSnackbar("Could not download ${book.title}") }
+                                }
                             }
                         }
-                    }
-                    Column(
-                        Modifier.combinedClickable(onClick = open, onLongClick = { menuFor = book }.takeUnless { book.isRemote }),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box {
-                            BookCover(book, repo, Modifier)
-                            if (book.isRemote) {
-                                Box(
-                                    Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp)
-                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape),
-                                    Alignment.Center,
-                                ) {
-                                    if (book.id in downloading) {
-                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                        Column(
+                            Modifier.combinedClickable(onClick = open, onLongClick = { menuFor = book }.takeUnless { book.isRemote }),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box {
+                                BookCover(book, repo, Modifier)
+                                if (book.isRemote) {
+                                    Box(
+                                        Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp)
+                                            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape),
+                                        Alignment.Center,
+                                    ) {
+                                        if (book.id in downloading) {
+                                            CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Icon(DownloadIcon, contentDescription = "Download", Modifier.size(16.dp))
+                                        }
+                                    }
+                                }
+                                DropdownMenu(expanded = menuFor?.id == book.id, onDismissRequest = { menuFor = null }) {
+                                    if (book.serverId != null) {
+                                        DropdownMenuItem(text = { Text("Remove download") }, onClick = {
+                                            scope.launch { repo.removeDownload(book) }
+                                            menuFor = null
+                                        })
                                     } else {
-                                        Icon(DownloadIcon, contentDescription = "Download", Modifier.size(16.dp))
+                                        DropdownMenuItem(text = { Text("Rename") }, onClick = { renaming = book; menuFor = null })
+                                        DropdownMenuItem(text = { Text("Delete") }, onClick = { deleting = book; menuFor = null })
                                     }
                                 }
                             }
-                            DropdownMenu(expanded = menuFor?.id == book.id, onDismissRequest = { menuFor = null }) {
-                                if (book.serverId != null) {
-                                    DropdownMenuItem(text = { Text("Remove download") }, onClick = {
-                                        scope.launch { repo.removeDownload(book) }
-                                        menuFor = null
-                                    })
-                                } else {
-                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { renaming = book; menuFor = null })
-                                    DropdownMenuItem(text = { Text("Delete") }, onClick = { deleting = book; menuFor = null })
-                                }
-                            }
+                            Text(
+                                book.title,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.alpha(if (book.isRemote) 0.6f else 1f),
+                            )
                         }
-                        Text(
-                            book.title,
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.alpha(if (book.isRemote) 0.6f else 1f),
-                        )
                     }
                 }
             }
@@ -318,6 +340,8 @@ private data class LibraryLevel(val folders: List<LibraryFolder>, val books: Lis
 
 private fun parentFolder(folder: String) = folder.substringBeforeLast('/', "").ifEmpty { null }
 
+private fun folderDepth(folder: String?) = if (folder == null) 0 else folder.count { it == '/' } + 1
+
 /** Groups [books] into the direct subfolders and books visible at [folder]. */
 private fun libraryLevel(books: List<Book>, folder: String?): LibraryLevel {
     val prefix = folder?.let { "$it/" } ?: ""
@@ -382,7 +406,7 @@ private fun FolderCard(folder: LibraryFolder, repo: BookRepository, onClick: () 
                 folder.name,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
-                maxLines = 2,
+                maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(

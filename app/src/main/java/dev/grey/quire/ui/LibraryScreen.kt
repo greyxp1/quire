@@ -78,7 +78,8 @@ import kotlinx.coroutines.launch
 @OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(repo: BookRepository, folder: String?, onFolderChange: (String?) -> Unit, onOpen: (Long) -> Unit) {
-    val books by repo.books.collectAsStateWithLifecycle(emptyList())
+    val loadedBooks by repo.books.collectAsStateWithLifecycle(null)
+    val books = loadedBooks.orEmpty()
     val syncing by repo.syncing.collectAsStateWithLifecycle()
     val downloading by repo.downloading.collectAsStateWithLifecycle()
     val server by repo.server.collectAsStateWithLifecycle()
@@ -94,8 +95,9 @@ fun LibraryScreen(repo: BookRepository, folder: String?, onFolderChange: (String
     var lastTapped by remember { mutableStateOf<Long?>(null) }
 
     BackHandler(enabled = folder != null) { onFolderChange(parentFolder(folder!!)) }
-    LaunchedEffect(books, folder, syncing) {
-        if (folder != null && level.folders.isEmpty() && level.books.isEmpty() && (books.isNotEmpty() || !syncing)) {
+    LaunchedEffect(loadedBooks, folder, syncing) {
+        val current = loadedBooks ?: return@LaunchedEffect
+        if (folder != null && level.folders.isEmpty() && level.books.isEmpty() && (current.isNotEmpty() || !syncing)) {
             onFolderChange(parentFolder(folder))
         }
     }
@@ -156,55 +158,67 @@ fun LibraryScreen(repo: BookRepository, folder: String?, onFolderChange: (String
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 items(level.folders, key = { "folder:${it.path}" }) { sub ->
                     FolderCard(sub, repo, onClick = { onFolderChange(sub.path) })
                 }
                 items(level.books, key = { it.id }) { book ->
-                    Box {
-                        val open = {
-                            if (!book.isRemote) {
-                                onOpen(book.id)
-                            } else {
-                                lastTapped = book.id
-                                if (book.id !in downloading) scope.launch {
-                                    repo.download(book)
-                                        .onSuccess { if (lastTapped == book.id) onOpen(book.id) }
-                                        .onFailure { snackbar.showSnackbar("Could not download ${book.title}") }
-                                }
+                    val open = {
+                        if (!book.isRemote) {
+                            onOpen(book.id)
+                        } else {
+                            lastTapped = book.id
+                            if (book.id !in downloading) scope.launch {
+                                repo.download(book)
+                                    .onSuccess { if (lastTapped == book.id) onOpen(book.id) }
+                                    .onFailure { snackbar.showSnackbar("Could not download ${book.title}") }
                             }
                         }
-                        BookCover(book, repo, Modifier.combinedClickable(onClick = open, onLongClick = { menuFor = book }.takeUnless { book.isRemote }))
-                        if (book.isRemote) {
-                            Box(
-                                Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp)
-                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape),
-                                Alignment.Center,
-                            ) {
-                                if (book.id in downloading) {
-                                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                    }
+                    Column(
+                        Modifier.combinedClickable(onClick = open, onLongClick = { menuFor = book }.takeUnless { book.isRemote }),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box {
+                            BookCover(book, repo, Modifier)
+                            if (book.isRemote) {
+                                Box(
+                                    Modifier.align(Alignment.BottomEnd).padding(6.dp).size(24.dp)
+                                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.8f), CircleShape),
+                                    Alignment.Center,
+                                ) {
+                                    if (book.id in downloading) {
+                                        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(DownloadIcon, contentDescription = "Download", Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                            DropdownMenu(expanded = menuFor?.id == book.id, onDismissRequest = { menuFor = null }) {
+                                if (book.serverId != null) {
+                                    DropdownMenuItem(text = { Text("Remove download") }, onClick = {
+                                        scope.launch { repo.removeDownload(book) }
+                                        menuFor = null
+                                    })
                                 } else {
-                                    Icon(DownloadIcon, contentDescription = "Download", Modifier.size(16.dp))
+                                    DropdownMenuItem(text = { Text("Rename") }, onClick = { renaming = book; menuFor = null })
+                                    DropdownMenuItem(text = { Text("Delete") }, onClick = { deleting = book; menuFor = null })
                                 }
                             }
                         }
-                        DropdownMenu(expanded = menuFor?.id == book.id, onDismissRequest = { menuFor = null }) {
-                            if (book.serverId != null) {
-                                DropdownMenuItem(text = { Text("Remove download") }, onClick = {
-                                    scope.launch { repo.removeDownload(book) }
-                                    menuFor = null
-                                })
-                            } else {
-                                DropdownMenuItem(text = { Text("Rename") }, onClick = { renaming = book; menuFor = null })
-                                DropdownMenuItem(text = { Text("Delete") }, onClick = { deleting = book; menuFor = null })
-                            }
-                        }
+                        Text(
+                            book.title,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.alpha(if (book.isRemote) 0.6f else 1f),
+                        )
                     }
                 }
             }
             if (syncing && !refreshing) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
-            if (books.isEmpty() && !syncing) {
+            if (loadedBooks != null && books.isEmpty() && !syncing) {
                 Column(Modifier.align(Alignment.Center), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
                     Button(onClick = chooseFolder) { Text("Choose books folder") }
                     if (server == null) OutlinedButton(onClick = { showFolders = true }) { Text("Sign in to server") }
@@ -329,18 +343,16 @@ private fun libraryLevel(books: List<Book>, folder: String?): LibraryLevel {
 private fun FolderCard(folder: LibraryFolder, repo: BookRepository, onClick: () -> Unit) {
     val shape = RoundedCornerShape(6.dp)
     val previews = remember(folder.books) { folder.books.take(4) }
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .aspectRatio(2f / 3f)
-            .clip(shape)
-            .background(MaterialTheme.colorScheme.surfaceContainerLow)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
-            .clickable(onClick = onClick)
-            .padding(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+    Column(Modifier.clickable(onClick = onClick), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(2f / 3f)
+                .clip(shape)
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .border(1.dp, MaterialTheme.colorScheme.outlineVariant, shape)
+                .padding(8.dp),
+        ) {
             when (previews.size) {
                 1 -> FolderCoverCell(previews[0], repo, Modifier.fillMaxSize())
                 2 -> Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -365,12 +377,12 @@ private fun FolderCard(folder: LibraryFolder, repo: BookRepository, onClick: () 
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 folder.name,
                 Modifier.weight(1f),
                 style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             Text(

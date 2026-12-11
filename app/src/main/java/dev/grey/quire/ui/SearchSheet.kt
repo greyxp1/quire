@@ -1,22 +1,31 @@
 package dev.grey.quire.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -30,9 +39,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
@@ -40,7 +52,7 @@ import kotlinx.coroutines.delay
 private const val SEARCH_LIMIT = 200
 
 @Composable
-fun SearchSheet(
+fun SearchScreen(
     controller: ReaderController,
     current: Position,
     onSelect: (SearchHit) -> Unit,
@@ -50,11 +62,22 @@ fun SearchSheet(
     var upToHere by remember { mutableStateOf(true) }
     var searching by remember { mutableStateOf(false) }
     val results = remember { mutableStateListOf<SearchHit>() }
+    val listState = rememberLazyListState()
     val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
 
+    fun close() {
+        keyboard?.hide()
+        onDismiss()
+    }
+
+    BackHandler(onBack = ::close)
     LaunchedEffect(Unit) {
-        delay(150)
         runCatching { focus.requestFocus() }
+        keyboard?.show()
+    }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) keyboard?.hide()
     }
     LaunchedEffect(query, upToHere) {
         results.clear()
@@ -64,7 +87,7 @@ fun SearchSheet(
             return@LaunchedEffect
         }
         searching = true
-        delay(200)
+        delay(180)
         try {
             controller.search(trimmed, if (upToHere) current.chapter else null, SEARCH_LIMIT).collect { results += it }
         } finally {
@@ -72,41 +95,55 @@ fun SearchSheet(
         }
     }
 
-    Sheet(onDismiss) {
-        Column(Modifier.fillMaxWidth().fillMaxHeight(0.85f).imePadding().padding(bottom = 16.dp)) {
-            Column(Modifier.padding(horizontal = 24.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+            Row(
+                Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = ::close) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                }
+                BasicTextField(
                     value = query,
                     onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                    placeholder = { Text("Search in book") },
+                    modifier = Modifier.weight(1f).focusRequester(focus).padding(horizontal = 8.dp),
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
-                    trailingIcon = if (query.isNotEmpty()) {
-                        { TextButton(onClick = { query = "" }) { Text("Clear") } }
-                    } else null,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { keyboard?.hide() }),
+                    decorationBox = { inner ->
+                        if (query.isEmpty()) {
+                            Text("Search in book", style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        inner()
+                    },
                 )
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilterChip(selected = upToHere, onClick = { upToHere = true }, label = { Text("Up to here") })
-                    FilterChip(selected = !upToHere, onClick = { upToHere = false }, label = { Text("Whole book") })
-                    if (query.trim().length >= 2 && (!searching || results.isNotEmpty())) {
-                        Text(
-                            if (results.size >= SEARCH_LIMIT) "$SEARCH_LIMIT+" else "${results.size}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 4.dp),
-                        )
-                    }
+                if (query.isNotEmpty()) {
+                    TextButton(onClick = { query = "" }) { Text("Clear") }
+                }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FilterChip(selected = upToHere, onClick = { upToHere = true }, label = { Text("Up to here") })
+                FilterChip(selected = !upToHere, onClick = { upToHere = false }, label = { Text("Whole book") })
+                if (query.trim().length >= 2 && (!searching || results.isNotEmpty())) {
+                    Text(
+                        if (results.size >= SEARCH_LIMIT) "$SEARCH_LIMIT+" else "${results.size}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
                 }
             }
             if (searching) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp).height(2.dp))
+                LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp))
             } else {
-                HorizontalDivider(Modifier.padding(top = 8.dp))
+                HorizontalDivider()
             }
             if (!searching && query.trim().length >= 2 && results.isEmpty()) {
                 Text(
@@ -116,16 +153,17 @@ fun SearchSheet(
                     modifier = Modifier.padding(24.dp),
                 )
             } else {
-                LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
                     itemsIndexed(results, key = { i, h -> "${h.chapter}:${h.block}:$i" }) { _, hit ->
                         Column(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable {
+                                    keyboard?.hide()
                                     onSelect(hit)
                                     onDismiss()
                                 }
-                                .padding(horizontal = 24.dp, vertical = 12.dp),
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(

@@ -15,6 +15,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
@@ -44,6 +46,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListItemInfo
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -80,15 +83,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFontFamilyResolver
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -101,6 +111,7 @@ import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -123,6 +134,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.withContext
 import java.util.zip.ZipFile
+import kotlin.math.roundToInt
 
 private const val SAVE_DELAY_MS = 600L
 
@@ -142,15 +154,23 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     var showSettings by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<WordSelection?>(null) }
+    var selectionAnchorY by remember { mutableStateOf<Float?>(null) }
+    var hoveredAction by remember { mutableStateOf<SelectionAction?>(null) }
+    val actionBounds = remember { HashMap<SelectionAction, Rect>() }
     var defineWord by remember { mutableStateOf<WordSelection?>(null) }
     var zoomScale by remember { mutableStateOf(1f) }
     var zoomOffset by remember { mutableStateOf(Offset.Zero) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { app.dictionary } } }
 
     BackHandler(enabled = selection != null || zoomScale > 1.01f) {
-        if (selection != null) selection = null
-        else {
+        if (selection != null) {
+            selection = null
+            selectionAnchorY = null
+            hoveredAction = null
+        } else {
             zoomScale = 1f
             zoomOffset = Offset.Zero
         }
@@ -269,6 +289,27 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         runCatching { context.startActivity(Intent.createChooser(intent, "Ask AI")) }
     }
 
+    fun executeAction(action: SelectionAction, sel: WordSelection) {
+        when (action) {
+            SelectionAction.Define -> defineWord = sel
+            SelectionAction.AskAi -> forwardToAi(sel)
+            SelectionAction.Copy -> {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Quire", sel.word))
+            }
+        }
+        selection = null
+        selectionAnchorY = null
+        hoveredAction = null
+    }
+
+    val hitSlopPx = with(density) { 14.dp.toPx() }
+    fun actionAt(rootPos: Offset): SelectionAction? =
+        actionBounds.entries.firstOrNull { (_, rect) ->
+            rootPos.x in (rect.left - hitSlopPx)..(rect.right + hitSlopPx) &&
+                rootPos.y in (rect.top - hitSlopPx)..(rect.bottom + hitSlopPx)
+        }?.key
+
     Box(
         Modifier.fillMaxSize().background(settings.background)
             .onSizeChanged { viewportSize = it }
@@ -366,26 +407,50 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                             settings = settings,
                             zip = zip,
                             highlight = selection?.takeIf { it.chapter == chapter.index && it.block == i }?.range,
-                            onTap = { text, offset ->
-                                val active = selection
-                                if (active != null && active.chapter == chapter.index && active.block == i && offset != null) {
-                                    wordAt(text, offset, chapter.index, i)?.let { tapped ->
-                                        val start = minOf(active.range.start, tapped.range.start)
-                                        val end = maxOf(active.range.end, tapped.range.end)
-                                        selection = active.copy(word = text.substring(start, end), range = TextRange(start, end))
-                                    }
-                                } else if (active != null) {
+                            onTap = { _, _ ->
+                                if (selection != null) {
                                     selection = null
+                                    selectionAnchorY = null
+                                    hoveredAction = null
                                 } else {
                                     overlay = !overlay
                                 }
                             },
                             onLink = onLink,
-                            onLongPress = { text, offset ->
+                            onSelectStart = { text, offset, lineTopRootY ->
                                 wordAt(text, offset, chapter.index, i)?.let {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     overlay = false
                                     selection = it
+                                    selectionAnchorY = lineTopRootY
+                                    hoveredAction = null
+                                    it
                                 }
+                            },
+                            onSelectDrag = { anchor, text, offset, rootPos ->
+                                val hit = actionAt(rootPos)
+                                if (hit != null) {
+                                    if (hoveredAction != hit) {
+                                        hoveredAction = hit
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                } else {
+                                    hoveredAction = null
+                                    if (offset != null) {
+                                        wordAt(text, offset, chapter.index, i)?.let { cur ->
+                                            val start = minOf(anchor.range.start, cur.range.start)
+                                            val end = maxOf(anchor.range.end, cur.range.end)
+                                            val next = anchor.copy(word = text.substring(start, end), range = TextRange(start, end))
+                                            if (selection?.range != next.range) selection = next
+                                        }
+                                    }
+                                }
+                            },
+                            onSelectEnd = {
+                                val act = hoveredAction
+                                val sel = selection
+                                hoveredAction = null
+                                if (act != null && sel != null) executeAction(act, sel)
                             },
                         )
                     }
@@ -395,34 +460,57 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
 
         selection?.let { sel ->
             val singleWord = sel.word.none { it.isWhitespace() }
+            val actions = if (singleWord) listOf(SelectionAction.Define, SelectionAction.AskAi, SelectionAction.Copy)
+            else listOf(SelectionAction.AskAi, SelectionAction.Copy)
+            DisposableEffect(singleWord) {
+                if (!singleWord) actionBounds.remove(SelectionAction.Define)
+                onDispose { actionBounds.clear() }
+            }
+            val topSafe = with(density) { (bars.calculateTopPadding() + 16.dp).toPx() }
+            val pillOffsetPx = with(density) { 64.dp.toPx() }
+            val belowOffsetPx = with(density) { 48.dp.toPx() }
+            val anchorY = selectionAnchorY ?: (viewportSize.height * 0.5f)
+            val pillY = if (anchorY - pillOffsetPx > topSafe) {
+                (anchorY - pillOffsetPx).roundToInt()
+            } else {
+                (anchorY + belowOffsetPx).roundToInt().coerceAtMost((viewportSize.height - pillOffsetPx).roundToInt().coerceAtLeast(0))
+            }
             Surface(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 4.dp,
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .offset { IntOffset(0, pillY) },
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shadowElevation = 6.dp,
             ) {
                 Row(
-                    Modifier
-                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    Text(
-                        sel.word,
-                        Modifier.weight(1f).padding(start = 4.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    if (singleWord) {
-                        TextButton(onClick = { defineWord = sel; selection = null }) { Text("Define") }
+                    actions.forEach { action ->
+                        val active = hoveredAction == action
+                        val label = when (action) {
+                            SelectionAction.Define -> "Define"
+                            SelectionAction.AskAi -> "Ask AI"
+                            SelectionAction.Copy -> "Copy"
+                        }
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .onGloballyPositioned { actionBounds[action] = it.boundsInRoot() }
+                                .clickable { executeAction(action, sel) }
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                label,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
-                    TextButton(onClick = { forwardToAi(sel); selection = null }) { Text("Ask AI") }
-                    TextButton(onClick = {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("Quire", sel.word))
-                        selection = null
-                    }) { Text("Copy") }
                 }
             }
         }
@@ -489,7 +577,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     if (showToc) TocSheet(bookId, controller, current) { showToc = false }
 
     if (showSearch) {
-        SearchSheet(
+        SearchScreen(
             controller = controller,
             current = current,
             onSelect = { hit -> controller.jumpTo(Position(hit.chapter, hit.block, 0), current) },
@@ -558,7 +646,9 @@ private fun Block(
     highlight: TextRange?,
     onTap: (String, Int?) -> Unit,
     onLink: (String) -> Unit,
-    onLongPress: (String, Int) -> Unit,
+    onSelectStart: (String, Int, Float) -> WordSelection?,
+    onSelectDrag: (WordSelection, String, Int?, Offset) -> Unit,
+    onSelectEnd: () -> Unit,
 ) {
     val spacing = settings.paragraphSpacing.dp
     val margin = Modifier.padding(horizontal = settings.margin.dp)
@@ -582,10 +672,10 @@ private fun Block(
                 block.text,
                 style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale, fontWeight = FontWeight.Bold, textAlign = TextAlign.Start),
                 margin.padding(top = spacing * 2, bottom = spacing),
-                highlight, onTap, onLink, onLongPress,
+                highlight, onTap, onLink, onSelectStart, onSelectDrag, onSelectEnd,
             )
         }
-        is ReaderBlock.Paragraph -> ReaderText(block.text, style, margin.padding(bottom = spacing), highlight, onTap, onLink, onLongPress)
+        is ReaderBlock.Paragraph -> ReaderText(block.text, style, margin.padding(bottom = spacing), highlight, onTap, onLink, onSelectStart, onSelectDrag, onSelectEnd)
         is ReaderBlock.BlockQuote -> {
             val bar = style.color.copy(alpha = 0.3f)
             ReaderText(
@@ -594,7 +684,7 @@ private fun Block(
                 margin.padding(bottom = spacing)
                     .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
                     .padding(start = 16.dp),
-                highlight, onTap, onLink, onLongPress,
+                highlight, onTap, onLink, onSelectStart, onSelectDrag, onSelectEnd,
             )
         }
         ReaderBlock.Divider -> Box(margin.fillMaxWidth().padding(vertical = spacing * 2), contentAlignment = Alignment.Center) {
@@ -618,12 +708,17 @@ private fun ReaderText(
     highlight: TextRange?,
     onTap: (String, Int?) -> Unit,
     onLink: (String) -> Unit,
-    onLongPress: (String, Int) -> Unit,
+    onSelectStart: (String, Int, Float) -> WordSelection?,
+    onSelectDrag: (WordSelection, String, Int?, Offset) -> Unit,
+    onSelectEnd: () -> Unit,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var rootPos by remember { mutableStateOf(Offset.Zero) }
     val tap by rememberUpdatedState(onTap)
     val link by rememberUpdatedState(onLink)
-    val longPress by rememberUpdatedState(onLongPress)
+    val selectStart by rememberUpdatedState(onSelectStart)
+    val selectDrag by rememberUpdatedState(onSelectDrag)
+    val selectEnd by rememberUpdatedState(onSelectEnd)
     val shown = if (highlight == null) text else remember(text, highlight, style.color) {
         AnnotatedString.Builder(text).apply {
             addStyle(SpanStyle(background = style.color.copy(alpha = 0.2f)), highlight.start, highlight.end)
@@ -631,27 +726,61 @@ private fun ReaderText(
     }
     Text(
         shown,
-        modifier.fillMaxWidth().pointerInput(text) {
-            // Returns the character under the finger, ignoring blank space past a line's end.
-            fun offsetAt(x: Float, y: Float): Int? {
-                val l = layout ?: return null
-                val line = l.getLineForVerticalPosition(y)
-                if (x < l.getLineLeft(line) || x > l.getLineRight(line)) return null
-                return l.getOffsetForPosition(Offset(x, y))
+        modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { rootPos = it.positionInRoot() }
+            .pointerInput(text) {
+                // Returns the character under the finger, ignoring blank space past a line's end.
+                fun offsetAt(x: Float, y: Float): Int? {
+                    val l = layout ?: return null
+                    if (y < 0f || y > l.size.height) return null
+                    val line = l.getLineForVerticalPosition(y)
+                    if (x < l.getLineLeft(line) || x > l.getLineRight(line)) return null
+                    return l.getOffsetForPosition(Offset(x, y))
+                }
+                detectTapGestures(
+                    onTap = { p ->
+                        val offset = offsetAt(p.x, p.y)
+                        val target = offset?.let { text.getStringAnnotations(LINK_TAG, it, it).firstOrNull() }
+                        if (target != null) link(target.item) else tap(text.text, offset)
+                    },
+                )
             }
-            detectTapGestures(
-                onTap = { p ->
-                    val offset = offsetAt(p.x, p.y)
-                    val target = offset?.let { text.getStringAnnotations(LINK_TAG, it, it).firstOrNull() }
-                    if (target != null) link(target.item) else tap(text.text, offset)
-                },
-                onLongPress = { p -> offsetAt(p.x, p.y)?.let { longPress(text.text, it) } },
-            )
-        },
+            .pointerInput(text) {
+                fun offsetAt(x: Float, y: Float): Int? {
+                    val l = layout ?: return null
+                    if (y < 0f || y > l.size.height) return null
+                    val line = l.getLineForVerticalPosition(y)
+                    if (x < l.getLineLeft(line) || x > l.getLineRight(line)) return null
+                    return l.getOffsetForPosition(Offset(x, y))
+                }
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                    val l = layout ?: return@awaitEachGesture
+                    val startOffset = offsetAt(longPress.position.x, longPress.position.y) ?: return@awaitEachGesture
+                    val line = l.getLineForVerticalPosition(longPress.position.y)
+                    val anchor = selectStart(text.text, startOffset, rootPos.y + l.getLineTop(line)) ?: return@awaitEachGesture
+                    longPress.consume()
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            selectEnd()
+                            break
+                        }
+                        change.consume()
+                        selectDrag(anchor, text.text, offsetAt(change.position.x, change.position.y), rootPos + change.position)
+                    }
+                }
+            },
         style = style,
         onTextLayout = { layout = it },
     )
 }
+
+private enum class SelectionAction { Define, AskAi, Copy }
 
 /** A word picked from reader text. */
 data class WordSelection(val word: String, val chapter: Int, val block: Int, val range: TextRange, val paragraph: String = "")

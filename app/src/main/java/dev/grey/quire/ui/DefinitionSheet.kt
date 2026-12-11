@@ -1,6 +1,12 @@
 package dev.grey.quire.ui
 
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -74,6 +80,19 @@ fun DefinitionSheet(word: String, app: QuireApp, onAskAi: () -> Unit, onDismiss:
                 Text(if (base != null) "$headword → $base" else headword, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
                 TextButton(onClick = onAskAi) { Text("Ask AI") }
             }
+            AnimatedVisibility(
+                visible = thumbnail != null,
+                enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)) + fadeIn(tween(220)),
+            ) {
+                thumbnail?.let { bmp ->
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = lookupTerm,
+                        modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).clip(RoundedCornerShape(10.dp)),
+                        contentScale = ContentScale.Fit,
+                    )
+                }
+            }
             val groups = definition?.groups ?: return@Column
             if (groups.isNotEmpty()) {
                 groups.forEach {
@@ -91,15 +110,6 @@ fun DefinitionSheet(word: String, app: QuireApp, onAskAi: () -> Unit, onDismiss:
                     emptyList<OnlineSenseGroup>() -> Text("No definition found", color = muted)
                     else -> wiki.forEach { SenseSection(it.pos, it.senses) }
                 }
-            }
-            // Placed below definitions so async image loads never shift text while reading.
-            thumbnail?.let { bmp ->
-                Image(
-                    bitmap = bmp.asImageBitmap(),
-                    contentDescription = lookupTerm,
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 180.dp).clip(RoundedCornerShape(10.dp)),
-                    contentScale = ContentScale.Fit,
-                )
             }
         }
     }

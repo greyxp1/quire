@@ -11,6 +11,15 @@ import android.icu.text.BreakIterator
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -71,6 +80,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -85,12 +95,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
@@ -155,6 +167,10 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     var showStats by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<WordSelection?>(null) }
     var selectionAnchorY by remember { mutableStateOf<Float?>(null) }
+    var showPill by remember { mutableStateOf(false) }
+    var isHoldingSelection by remember { mutableStateOf(false) }
+    var dragHeartbeat by remember { mutableIntStateOf(0) }
+    var lastDwellPos by remember { mutableStateOf(Offset.Zero) }
     var hoveredAction by remember { mutableStateOf<SelectionAction?>(null) }
     val actionBounds = remember { HashMap<SelectionAction, Rect>() }
     var defineWord by remember { mutableStateOf<WordSelection?>(null) }
@@ -163,14 +179,30 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val dwellSlopPx = with(density) { 8.dp.toPx() }
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { app.dictionary } } }
 
+    // Reveal the floating pill only after the reader pauses their finger in place while holding.
+    LaunchedEffect(selection != null, isHoldingSelection, dragHeartbeat) {
+        if (selection != null && isHoldingSelection && !showPill) {
+            delay(300)
+            showPill = true
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    fun clearSelection() {
+        selection = null
+        selectionAnchorY = null
+        showPill = false
+        isHoldingSelection = false
+        hoveredAction = null
+        actionBounds.clear()
+    }
+
     BackHandler(enabled = selection != null || zoomScale > 1.01f) {
-        if (selection != null) {
-            selection = null
-            selectionAnchorY = null
-            hoveredAction = null
-        } else {
+        if (selection != null) clearSelection()
+        else {
             zoomScale = 1f
             zoomOffset = Offset.Zero
         }
@@ -298,9 +330,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                 cm.setPrimaryClip(ClipData.newPlainText("Quire", sel.word))
             }
         }
-        selection = null
-        selectionAnchorY = null
-        hoveredAction = null
+        clearSelection()
     }
 
     val hitSlopPx = with(density) { 14.dp.toPx() }
@@ -378,7 +408,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                     .pointerInput(Unit) {
                         detectTapGestures(
                             onTap = {
-                                if (selection != null) selection = null else overlay = !overlay
+                                if (selection != null) clearSelection() else overlay = !overlay
                             },
                             onDoubleTap = {
                                 if (zoomScale > 1.01f) {
@@ -408,27 +438,25 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                             zip = zip,
                             highlight = selection?.takeIf { it.chapter == chapter.index && it.block == i }?.range,
                             onTap = { _, _ ->
-                                if (selection != null) {
-                                    selection = null
-                                    selectionAnchorY = null
-                                    hoveredAction = null
-                                } else {
-                                    overlay = !overlay
-                                }
+                                if (selection != null) clearSelection() else overlay = !overlay
                             },
                             onLink = onLink,
-                            onSelectStart = { text, offset, lineTopRootY ->
+                            onSelectStart = { text, offset, lineTopRootY, rootPos ->
                                 wordAt(text, offset, chapter.index, i)?.let {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     overlay = false
                                     selection = it
                                     selectionAnchorY = lineTopRootY
+                                    showPill = false
+                                    isHoldingSelection = true
+                                    lastDwellPos = rootPos
+                                    dragHeartbeat++
                                     hoveredAction = null
                                     it
                                 }
                             },
-                            onSelectDrag = { anchor, text, offset, rootPos ->
-                                val hit = actionAt(rootPos)
+                            onSelectDrag = { anchor, text, offset, lineTopRootY, rootPos ->
+                                val hit = if (showPill) actionAt(rootPos) else null
                                 if (hit != null) {
                                     if (hoveredAction != hit) {
                                         hoveredAction = hit
@@ -436,21 +464,33 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                                     }
                                 } else {
                                     hoveredAction = null
+                                    if (!showPill && (rootPos - lastDwellPos).getDistance() > dwellSlopPx) {
+                                        lastDwellPos = rootPos
+                                        dragHeartbeat++
+                                    }
                                     if (offset != null) {
                                         wordAt(text, offset, chapter.index, i)?.let { cur ->
                                             val start = minOf(anchor.range.start, cur.range.start)
                                             val end = maxOf(anchor.range.end, cur.range.end)
                                             val next = anchor.copy(word = text.substring(start, end), range = TextRange(start, end))
-                                            if (selection?.range != next.range) selection = next
+                                            if (selection?.range != next.range) {
+                                                selection = next
+                                                if (!showPill) selectionAnchorY = lineTopRootY
+                                            }
                                         }
                                     }
                                 }
                             },
                             onSelectEnd = {
+                                isHoldingSelection = false
                                 val act = hoveredAction
                                 val sel = selection
                                 hoveredAction = null
-                                if (act != null && sel != null) executeAction(act, sel)
+                                if (showPill && act != null && sel != null) {
+                                    executeAction(act, sel)
+                                } else if (sel != null && !showPill) {
+                                    showPill = true
+                                }
                             },
                         )
                     }
@@ -458,57 +498,107 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
             }
         }
 
-        selection?.let { sel ->
+        val activeSel = selection
+        val topSafe = with(density) { (bars.calculateTopPadding() + 16.dp).toPx() }
+        val pillOffsetPx = with(density) { 68.dp.toPx() }
+        val belowOffsetPx = with(density) { 48.dp.toPx() }
+        val anchorY = selectionAnchorY ?: (viewportSize.height * 0.5f)
+        val placeAbove = anchorY - pillOffsetPx > topSafe
+        val pillY = if (placeAbove) {
+            (anchorY - pillOffsetPx).roundToInt()
+        } else {
+            (anchorY + belowOffsetPx).roundToInt().coerceAtMost((viewportSize.height - pillOffsetPx).roundToInt().coerceAtLeast(0))
+        }
+        val pivot = if (placeAbove) TransformOrigin(0.5f, 1f) else TransformOrigin(0.5f, 0f)
+        AnimatedVisibility(
+            visible = activeSel != null && showPill,
+            modifier = Modifier.align(Alignment.TopCenter).offset { IntOffset(0, pillY) },
+            enter = scaleIn(spring(dampingRatio = 0.72f, stiffness = 460f), initialScale = 0.80f, transformOrigin = pivot) + fadeIn(tween(150)),
+            exit = scaleOut(tween(120), targetScale = 0.86f, transformOrigin = pivot) + fadeOut(tween(120)),
+        ) {
+            val sel = activeSel ?: return@AnimatedVisibility
             val singleWord = sel.word.none { it.isWhitespace() }
             val actions = if (singleWord) listOf(SelectionAction.Define, SelectionAction.AskAi, SelectionAction.Copy)
             else listOf(SelectionAction.AskAi, SelectionAction.Copy)
+            val localBounds = remember { HashMap<SelectionAction, Rect>() }
             DisposableEffect(singleWord) {
-                if (!singleWord) actionBounds.remove(SelectionAction.Define)
+                if (!singleWord) {
+                    actionBounds.remove(SelectionAction.Define)
+                    localBounds.remove(SelectionAction.Define)
+                }
                 onDispose { actionBounds.clear() }
             }
-            val topSafe = with(density) { (bars.calculateTopPadding() + 16.dp).toPx() }
-            val pillOffsetPx = with(density) { 64.dp.toPx() }
-            val belowOffsetPx = with(density) { 48.dp.toPx() }
-            val anchorY = selectionAnchorY ?: (viewportSize.height * 0.5f)
-            val pillY = if (anchorY - pillOffsetPx > topSafe) {
-                (anchorY - pillOffsetPx).roundToInt()
-            } else {
-                (anchorY + belowOffsetPx).roundToInt().coerceAtMost((viewportSize.height - pillOffsetPx).roundToInt().coerceAtLeast(0))
-            }
+            val targetRect = hoveredAction?.let { localBounds[it] }
+            val indicatorX by animateFloatAsState(
+                targetValue = targetRect?.left ?: 0f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+                label = "pillIndicatorX",
+            )
+            val indicatorW by animateFloatAsState(
+                targetValue = targetRect?.width ?: 0f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
+                label = "pillIndicatorW",
+            )
+            val indicatorAlpha by animateFloatAsState(
+                targetValue = if (targetRect != null) 1f else 0f,
+                animationSpec = tween(110),
+                label = "pillIndicatorAlpha",
+            )
             Surface(
-                Modifier
-                    .align(Alignment.TopCenter)
-                    .offset { IntOffset(0, pillY) },
                 shape = RoundedCornerShape(24.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 6.dp,
+                shadowElevation = 8.dp,
             ) {
-                Row(
-                    Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    actions.forEach { action ->
-                        val active = hoveredAction == action
-                        val label = when (action) {
-                            SelectionAction.Define -> "Define"
-                            SelectionAction.AskAi -> "Ask AI"
-                            SelectionAction.Copy -> "Copy"
-                        }
+                Box(Modifier.padding(horizontal = 6.dp, vertical = 4.dp)) {
+                    if (indicatorAlpha > 0.01f && indicatorW > 1f) {
                         Box(
                             Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .onGloballyPositioned { actionBounds[action] = it.boundsInRoot() }
-                                .clickable { executeAction(action, sel) }
-                                .padding(horizontal = 16.dp, vertical = 10.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                label,
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                .offset { IntOffset(indicatorX.roundToInt(), 0) }
+                                .width(with(density) { indicatorW.toDp() })
+                                .height(38.dp)
+                                .graphicsLayer { alpha = indicatorAlpha }
+                                .clip(RoundedCornerShape(19.dp))
+                                .background(MaterialTheme.colorScheme.primary),
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        actions.forEach { action ->
+                            val active = hoveredAction == action
+                            val itemScale by animateFloatAsState(
+                                targetValue = if (active) 1.04f else 1f,
+                                animationSpec = spring(dampingRatio = 0.75f, stiffness = 500f),
+                                label = "pillItemScale",
                             )
+                            val label = when (action) {
+                                SelectionAction.Define -> "Define"
+                                SelectionAction.AskAi -> "Ask AI"
+                                SelectionAction.Copy -> "Copy"
+                            }
+                            Box(
+                                Modifier
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(19.dp))
+                                    .onGloballyPositioned { coords ->
+                                        actionBounds[action] = coords.boundsInRoot()
+                                        localBounds[action] = coords.boundsInParent()
+                                    }
+                                    .clickable { executeAction(action, sel) }
+                                    .graphicsLayer {
+                                        scaleX = itemScale
+                                        scaleY = itemScale
+                                    }
+                                    .padding(horizontal = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
                     }
                 }
@@ -646,8 +736,8 @@ private fun Block(
     highlight: TextRange?,
     onTap: (String, Int?) -> Unit,
     onLink: (String) -> Unit,
-    onSelectStart: (String, Int, Float) -> WordSelection?,
-    onSelectDrag: (WordSelection, String, Int?, Offset) -> Unit,
+    onSelectStart: (String, Int, Float, Offset) -> WordSelection?,
+    onSelectDrag: (WordSelection, String, Int?, Float, Offset) -> Unit,
     onSelectEnd: () -> Unit,
 ) {
     val spacing = settings.paragraphSpacing.dp
@@ -708,8 +798,8 @@ private fun ReaderText(
     highlight: TextRange?,
     onTap: (String, Int?) -> Unit,
     onLink: (String) -> Unit,
-    onSelectStart: (String, Int, Float) -> WordSelection?,
-    onSelectDrag: (WordSelection, String, Int?, Offset) -> Unit,
+    onSelectStart: (String, Int, Float, Offset) -> WordSelection?,
+    onSelectDrag: (WordSelection, String, Int?, Float, Offset) -> Unit,
     onSelectEnd: () -> Unit,
 ) {
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
@@ -754,13 +844,25 @@ private fun ReaderText(
                     if (x < l.getLineLeft(line) || x > l.getLineRight(line)) return null
                     return l.getOffsetForPosition(Offset(x, y))
                 }
+                // Clamps to text bounds so dragging across lines or margins never drops selection.
+                fun clampedOffsetAt(x: Float, y: Float): Pair<Int, Float>? {
+                    val l = layout ?: return null
+                    if (l.lineCount == 0) return null
+                    val cy = y.coerceIn(0f, (l.size.height - 1).coerceAtLeast(0).toFloat())
+                    val line = l.getLineForVerticalPosition(cy)
+                    val left = l.getLineLeft(line)
+                    val right = l.getLineRight(line).coerceAtLeast(left)
+                    val cx = x.coerceIn(left, right)
+                    return l.getOffsetForPosition(Offset(cx, cy)) to (rootPos.y + l.getLineTop(line))
+                }
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     val longPress = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
                     val l = layout ?: return@awaitEachGesture
                     val startOffset = offsetAt(longPress.position.x, longPress.position.y) ?: return@awaitEachGesture
                     val line = l.getLineForVerticalPosition(longPress.position.y)
-                    val anchor = selectStart(text.text, startOffset, rootPos.y + l.getLineTop(line)) ?: return@awaitEachGesture
+                    val startRoot = rootPos + longPress.position
+                    val anchor = selectStart(text.text, startOffset, rootPos.y + l.getLineTop(line), startRoot) ?: return@awaitEachGesture
                     longPress.consume()
                     while (true) {
                         val event = awaitPointerEvent()
@@ -771,7 +873,9 @@ private fun ReaderText(
                             break
                         }
                         change.consume()
-                        selectDrag(anchor, text.text, offsetAt(change.position.x, change.position.y), rootPos + change.position)
+                        val clamped = clampedOffsetAt(change.position.x, change.position.y)
+                        val anchorLineTop = clamped?.second ?: (rootPos.y + l.getLineTop(line))
+                        selectDrag(anchor, text.text, clamped?.first, anchorLineTop, rootPos + change.position)
                     }
                 }
             },

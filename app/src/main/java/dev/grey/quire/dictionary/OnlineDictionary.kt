@@ -3,6 +3,7 @@ package dev.grey.quire.dictionary
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.text.Html
+import android.util.LruCache
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
@@ -12,6 +13,7 @@ data class OnlineSenseGroup(val pos: String, val senses: List<Sense>)
 
 private const val USER_AGENT = "Quire/1.0 (https://github.com/greyxp1/quire)"
 private const val TIMEOUT_MS = 8_000
+private val thumbCache = LruCache<String, Bitmap>(32)
 
 /** Fetches English definitions from Wiktionary's public REST API when offline WordNet has no entry. */
 fun lookupWiktionary(word: String): List<OnlineSenseGroup> {
@@ -40,13 +42,14 @@ fun lookupWiktionary(word: String): List<OnlineSenseGroup> {
 
 /** Fetches a Wikipedia summary thumbnail for [word] when available (skipping disambiguation pages). */
 fun lookupThumbnail(word: String): Bitmap? {
+    thumbCache[word]?.let { return it }
     val encoded = URLEncoder.encode(word, "UTF-8").replace("+", "%20")
     val json = fetchText("https://en.wikipedia.org/api/rest_v1/page/summary/$encoded") ?: return null
     val root = JSONObject(json)
     if (root.optString("type") == "disambiguation") return null
     val url = root.optJSONObject("thumbnail")?.optString("source")?.takeIf { it.startsWith("https://") } ?: return null
     val bytes = fetchBytes(url) ?: return null
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { thumbCache.put(word, it) }
 }
 
 private fun stripHtml(raw: String): String =

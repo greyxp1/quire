@@ -20,7 +20,7 @@ sealed interface ReaderBlock {
     data class Paragraph(val text: AnnotatedString) : ReaderBlock
     data class BlockQuote(val text: AnnotatedString) : ReaderBlock
     data object Divider : ReaderBlock
-    data class Image(val path: String, val alt: String?) : ReaderBlock
+    data class Image(val path: String, val alt: String?, val aspectRatio: Float? = null) : ReaderBlock
 }
 
 /** Parsed chapter content. [anchors] maps element ids to block indexes for fragment links. */

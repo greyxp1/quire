@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -279,11 +280,13 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
             }
             .pointerInput(Unit) {
                 awaitEachGesture {
-                    awaitFirstDown(requireUnconsumed = false)
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var multiTouch = false
                     do {
-                        val event = awaitPointerEvent()
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
                         val pressed = event.changes.count { it.pressed }
                         if (pressed >= 2) {
+                            multiTouch = true
                             val zoom = event.calculateZoom()
                             val pan = event.calculatePan()
                             val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
@@ -299,7 +302,10 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                                     (zoomOffset.y + pan.y).coerceIn(-maxY, maxY),
                                 )
                             }
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            event.changes.forEach { it.consume() }
+                        } else if (multiTouch) {
+                            // Keep consuming until every finger lifts so releasing a pinch never scrolls.
+                            event.changes.forEach { it.consume() }
                         } else if (zoomScale > 1.01f && pressed == 1) {
                             val pan = event.calculatePan()
                             if (pan != Offset.Zero) {
@@ -597,7 +603,8 @@ private fun Block(
         is ReaderBlock.Image -> AsyncImage(
             model = EpubImage(zip, block.path),
             contentDescription = block.alt,
-            modifier = Modifier.fillMaxWidth().padding(vertical = spacing),
+            modifier = Modifier.fillMaxWidth().padding(vertical = spacing)
+                .let { if (block.aspectRatio != null) it.aspectRatio(block.aspectRatio) else it },
             contentScale = ContentScale.FillWidth,
         )
     }

@@ -1,5 +1,6 @@
 package dev.grey.quire.ui
 
+import android.graphics.BitmapFactory
 import android.util.LruCache
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -157,9 +158,21 @@ class ReaderController(
 
     private fun parse(index: Int): ParsedChapter {
         val ref = chapters[index]
-        return runCatching { zip?.entryStream(ref.href)?.use { parseChapter(it, index, ref.href, ref.title) } }.getOrNull()
-            ?: ParsedChapter(index, listOf(ReaderBlock.ChapterHeader(index, ref.title)), emptyMap())
+        val parsed = runCatching { zip?.entryStream(ref.href)?.use { parseChapter(it, index, ref.href, ref.title) } }.getOrNull()
+            ?: return ParsedChapter(index, listOf(ReaderBlock.ChapterHeader(index, ref.title)), emptyMap())
+        if (parsed.blocks.none { it is ReaderBlock.Image }) return parsed
+        val sized = parsed.blocks.map { block ->
+            if (block is ReaderBlock.Image) block.copy(aspectRatio = imageAspectRatio(block.path)) else block
+        }
+        return ParsedChapter(parsed.index, sized, parsed.anchors)
     }
+
+    /** Reads only image header dimensions so LazyColumn reserves exact height before Coil decodes pixels. */
+    private fun imageAspectRatio(path: String): Float? = runCatching {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        zip?.entryStream(path)?.use { BitmapFactory.decodeStream(it, null, opts) }
+        if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth.toFloat() / opts.outHeight.toFloat() else null
+    }.getOrNull()
 
     private fun prefetch(index: Int) {
         for (i in intArrayOf(index - 1, index + 1)) if (i in chapters.indices && cache[i] == null) scope.launch { chapter(i) }

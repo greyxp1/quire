@@ -2,15 +2,21 @@ package dev.grey.quire.ui
 
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.icu.text.BreakIterator
 import android.net.Uri
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -42,6 +48,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.materialIcon
 import androidx.compose.material.icons.materialPath
@@ -53,6 +60,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -70,10 +78,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalView
@@ -88,6 +100,7 @@ import androidx.compose.ui.text.font.createFontFamilyResolver
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -124,10 +137,23 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
 
     var overlay by remember { mutableStateOf(false) }
     var showToc by remember { mutableStateOf(false) }
+    var showSearch by remember { mutableStateOf(false) }
     var showSettings by remember { mutableStateOf(false) }
     var showStats by remember { mutableStateOf(false) }
     var selection by remember { mutableStateOf<WordSelection?>(null) }
+    var defineWord by remember { mutableStateOf<WordSelection?>(null) }
+    var zoomScale by remember { mutableStateOf(1f) }
+    var zoomOffset by remember { mutableStateOf(Offset.Zero) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { runCatching { app.dictionary } } }
+
+    BackHandler(enabled = selection != null || zoomScale > 1.01f) {
+        if (selection != null) selection = null
+        else {
+            zoomScale = 1f
+            zoomOffset = Offset.Zero
+        }
+    }
 
     val view = LocalView.current
     DisposableEffect(overlay) {
@@ -225,22 +251,100 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
     }
     val bars = WindowInsets.systemBarsIgnoringVisibility.union(WindowInsets.displayCutout).asPaddingValues()
 
+    fun forwardToAi(sel: WordSelection) {
+        val by = book.author?.takeIf { it.isNotBlank() }?.let { " by $it" }.orEmpty()
+        val pct = "%.1f%%".format(controller.progress(current) * 100)
+        val chapterTitle = controller.chapterTitle(sel.chapter)
+        val prompt = buildString {
+            append("I'm reading \"${book.title}\"$by, currently at \"$chapterTitle\" (chapter ${sel.chapter + 1} of ${controller.chapterCount}, $pct). ")
+            append("Explain \"${sel.word}\" using ONLY information introduced up to this point in the book. ")
+            append("Do NOT reveal, hint at, or foreshadow anything from later chapters.\n\n")
+            append("Context:\n\"${sel.paragraph.take(600)}\"")
+        }
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, prompt)
+        }
+        runCatching { context.startActivity(Intent.createChooser(intent, "Ask AI")) }
+    }
+
     Box(
-        Modifier.fillMaxSize().background(settings.background).pointerInput(controller) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                controller.onActivity()
+        Modifier.fillMaxSize().background(settings.background)
+            .onSizeChanged { viewportSize = it }
+            .pointerInput(controller) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    controller.onActivity()
+                }
             }
-        },
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed >= 2) {
+                            val zoom = event.calculateZoom()
+                            val pan = event.calculatePan()
+                            val nextScale = (zoomScale * zoom).coerceIn(1f, 4f)
+                            if (nextScale <= 1.01f) {
+                                zoomScale = 1f
+                                zoomOffset = Offset.Zero
+                            } else {
+                                val maxX = viewportSize.width * (nextScale - 1f) / 2f
+                                val maxY = viewportSize.height * (nextScale - 1f) / 2f
+                                zoomScale = nextScale
+                                zoomOffset = Offset(
+                                    (zoomOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                    (zoomOffset.y + pan.y).coerceIn(-maxY, maxY),
+                                )
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        } else if (zoomScale > 1.01f && pressed == 1) {
+                            val pan = event.calculatePan()
+                            if (pan != Offset.Zero) {
+                                val maxX = viewportSize.width * (zoomScale - 1f) / 2f
+                                val maxY = viewportSize.height * (zoomScale - 1f) / 2f
+                                zoomOffset = Offset(
+                                    (zoomOffset.x + pan.x).coerceIn(-maxX, maxX),
+                                    (zoomOffset.y + pan.y).coerceIn(-maxY, maxY),
+                                )
+                                event.changes.forEach { if (it.positionChanged()) it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            },
     ) {
         CompositionLocalProvider(LocalFontFamilyResolver provides pageFonts) {
             LazyColumn(
                 state = listState,
+                userScrollEnabled = zoomScale <= 1.01f,
                 // Padding outside the list clips scrolling text to a band clear of the hidden bars and camera cutout.
-                modifier = Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { overlay = !overlay } }.padding(
-                    top = bars.calculateTopPadding() + 32.dp,
-                    bottom = bars.calculateBottomPadding() + 45.dp,
-                ),
+                modifier = Modifier.fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = zoomScale,
+                        scaleY = zoomScale,
+                        translationX = zoomOffset.x,
+                        translationY = zoomOffset.y,
+                    )
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onTap = {
+                                if (selection != null) selection = null else overlay = !overlay
+                            },
+                            onDoubleTap = {
+                                if (zoomScale > 1.01f) {
+                                    zoomScale = 1f
+                                    zoomOffset = Offset.Zero
+                                }
+                            },
+                        )
+                    }
+                    .padding(
+                        top = bars.calculateTopPadding() + 32.dp,
+                        bottom = bars.calculateBottomPadding() + 45.dp,
+                    ),
             ) {
                 controller.window.forEachIndexed { n, chapter ->
                     val skip = if (n == 0) controller.skip else 0
@@ -256,11 +360,63 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                             settings = settings,
                             zip = zip,
                             highlight = selection?.takeIf { it.chapter == chapter.index && it.block == i }?.range,
-                            onTap = { overlay = !overlay },
+                            onTap = { text, offset ->
+                                val active = selection
+                                if (active != null && active.chapter == chapter.index && active.block == i && offset != null) {
+                                    wordAt(text, offset, chapter.index, i)?.let { tapped ->
+                                        val start = minOf(active.range.start, tapped.range.start)
+                                        val end = maxOf(active.range.end, tapped.range.end)
+                                        selection = active.copy(word = text.substring(start, end), range = TextRange(start, end))
+                                    }
+                                } else if (active != null) {
+                                    selection = null
+                                } else {
+                                    overlay = !overlay
+                                }
+                            },
                             onLink = onLink,
-                            onLongPress = { text, offset -> wordAt(text, offset, chapter.index, i)?.let { selection = it } },
+                            onLongPress = { text, offset ->
+                                wordAt(text, offset, chapter.index, i)?.let {
+                                    overlay = false
+                                    selection = it
+                                }
+                            },
                         )
                     }
+                }
+            }
+        }
+
+        selection?.let { sel ->
+            val singleWord = sel.word.none { it.isWhitespace() }
+            Surface(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 4.dp,
+            ) {
+                Row(
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Text(
+                        sel.word,
+                        Modifier.weight(1f).padding(start = 4.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (singleWord) {
+                        TextButton(onClick = { defineWord = sel; selection = null }) { Text("Define") }
+                    }
+                    TextButton(onClick = { forwardToAi(sel); selection = null }) { Text("Ask AI") }
+                    TextButton(onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        cm.setPrimaryClip(ClipData.newPlainText("Quire", sel.word))
+                        selection = null
+                    }) { Text("Copy") }
                 }
             }
         }
@@ -285,6 +441,7 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                     }
                     if (controller.canUndo) IconButton({ controller.undo(current) }) { Icon(UndoIcon, "Undo jump") }
                     if (controller.canRedo) IconButton({ controller.redo(current) }) { Icon(RedoIcon, "Redo jump") }
+                    IconButton({ showSearch = true }) { Icon(Icons.Default.Search, "Search in book") }
                     IconButton({
                         controller.flush(current)
                         showStats = true
@@ -325,6 +482,15 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
 
     if (showToc) TocSheet(bookId, controller, current) { showToc = false }
 
+    if (showSearch) {
+        SearchSheet(
+            controller = controller,
+            current = current,
+            onSelect = { hit -> controller.jumpTo(Position(hit.chapter, hit.block, 0), current) },
+            onDismiss = { showSearch = false },
+        )
+    }
+
     if (showSettings) SettingsSheet(app.settings, settings, onDismiss = { showSettings = false })
 
     if (showStats) {
@@ -333,7 +499,17 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
         }
     }
 
-    selection?.let { DefinitionSheet(it.word, app) { selection = null } }
+    defineWord?.let { sel ->
+        DefinitionSheet(
+            word = sel.word,
+            app = app,
+            onAskAi = {
+                forwardToAi(sel)
+                defineWord = null
+            },
+            onDismiss = { defineWord = null },
+        )
+    }
 }
 
 // Kept out of ReaderScreen so reader updates, such as word counts arriving, skip it. Recomposing the
@@ -374,7 +550,7 @@ private fun Block(
     settings: ReaderSettings,
     zip: ZipFile,
     highlight: TextRange?,
-    onTap: () -> Unit,
+    onTap: (String, Int?) -> Unit,
     onLink: (String) -> Unit,
     onLongPress: (String, Int) -> Unit,
 ) {
@@ -433,7 +609,7 @@ private fun ReaderText(
     style: TextStyle,
     modifier: Modifier,
     highlight: TextRange?,
-    onTap: () -> Unit,
+    onTap: (String, Int?) -> Unit,
     onLink: (String) -> Unit,
     onLongPress: (String, Int) -> Unit,
 ) {
@@ -454,12 +630,13 @@ private fun ReaderText(
                 val l = layout ?: return null
                 val line = l.getLineForVerticalPosition(y)
                 if (x < l.getLineLeft(line) || x > l.getLineRight(line)) return null
-                return l.getOffsetForPosition(androidx.compose.ui.geometry.Offset(x, y))
+                return l.getOffsetForPosition(Offset(x, y))
             }
             detectTapGestures(
                 onTap = { p ->
-                    val target = offsetAt(p.x, p.y)?.let { text.getStringAnnotations(LINK_TAG, it, it).firstOrNull() }
-                    if (target != null) link(target.item) else tap()
+                    val offset = offsetAt(p.x, p.y)
+                    val target = offset?.let { text.getStringAnnotations(LINK_TAG, it, it).firstOrNull() }
+                    if (target != null) link(target.item) else tap(text.text, offset)
                 },
                 onLongPress = { p -> offsetAt(p.x, p.y)?.let { longPress(text.text, it) } },
             )
@@ -470,7 +647,7 @@ private fun ReaderText(
 }
 
 /** A word picked from reader text. */
-data class WordSelection(val word: String, val chapter: Int, val block: Int, val range: TextRange)
+data class WordSelection(val word: String, val chapter: Int, val block: Int, val range: TextRange, val paragraph: String = "")
 
 fun wordAt(text: String, offset: Int, chapter: Int, block: Int): WordSelection? {
     if (text.isEmpty()) return null
@@ -480,7 +657,7 @@ fun wordAt(text: String, offset: Int, chapter: Int, block: Int): WordSelection? 
     val start = words.previous().takeIf { it != BreakIterator.DONE } ?: 0
     val word = text.substring(start, end)
     if (word.none { it.isLetterOrDigit() }) return null
-    return WordSelection(word, chapter, block, TextRange(start, end))
+    return WordSelection(word, chapter, block, TextRange(start, end), text)
 }
 
 // List keys pack the chapter index above the block index.

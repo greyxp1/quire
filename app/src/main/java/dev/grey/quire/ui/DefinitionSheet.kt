@@ -3,6 +3,7 @@ package dev.grey.quire.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -16,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.unit.dp
@@ -30,7 +32,7 @@ private const val SHOWN_SENSES = 3
 private const val SHOWN_SYNONYMS = 5
 
 @Composable
-fun DefinitionSheet(word: String, app: QuireApp, onDismiss: () -> Unit) {
+fun DefinitionSheet(word: String, app: QuireApp, onAskAi: () -> Unit, onDismiss: () -> Unit) {
     val definition by produceState<Definition?>(null, word) {
         value = runCatching { withContext(Dispatchers.IO) { app.dictionary.lookup(word) } }.getOrElse { Definition(word, emptyList()) }
     }
@@ -44,7 +46,10 @@ fun DefinitionSheet(word: String, app: QuireApp, onDismiss: () -> Unit) {
             Modifier.verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Text(if (base != null) "$headword → $base" else headword, style = MaterialTheme.typography.headlineSmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (base != null) "$headword → $base" else headword, Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                TextButton(onClick = onAskAi) { Text("Ask AI") }
+            }
             val groups = definition?.groups ?: return@Column
             if (groups.isEmpty()) Text("No definition found", color = muted)
             groups.forEach { Group(it, if (base == null && it.lemma != headword) it.lemma else null) }

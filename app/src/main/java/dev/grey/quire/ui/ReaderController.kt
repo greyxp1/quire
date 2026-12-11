@@ -27,7 +27,12 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
@@ -35,6 +40,15 @@ import kotlinx.coroutines.withContext
 import java.util.zip.ZipFile
 
 data class Position(val chapter: Int, val block: Int, val offset: Int = 0)
+
+data class SearchHit(
+    val chapter: Int,
+    val chapterTitle: String,
+    val block: Int,
+    val text: String,
+    val matchStart: Int,
+    val matchEnd: Int,
+)
 
 private const val CACHE_CHAPTERS = 7
 private const val WINDOW_CHAPTERS = 4
@@ -369,6 +383,43 @@ class ReaderController(
             }
         }
     }
+
+    /**
+     * Streams case-insensitive matches across chapters (up to [upToChapter] when spoiler-free mode is on).
+     * Skips chapters whose raw XHTML does not contain [query] before parsing blocks, so searching multi-million-word
+     * books stays fast.
+     */
+    fun search(query: String, upToChapter: Int?, limit: Int = 200): Flow<SearchHit> = flow {
+        val needle = query.trim()
+        if (needle.length < 2) return@flow
+        val archive = zip ?: return@flow
+        val last = (upToChapter ?: chapters.lastIndex).coerceIn(0, chapters.lastIndex)
+        var count = 0
+        for (idx in 0..last) {
+            currentCoroutineContext().ensureActive()
+            val ref = chapters[idx]
+            val parsed = cache[idx] ?: run {
+                val raw = runCatching { archive.entryStream(ref.href)?.bufferedReader()?.use { it.readText() } }.getOrNull()
+                    ?: continue
+                if (!raw.contains(needle, ignoreCase = true)) continue
+                runCatching { parseChapter(raw.byteInputStream(), idx, ref.href, ref.title) }.getOrNull() ?: continue
+            }
+            val title = ref.title ?: "Chapter ${idx + 1}"
+            for ((blockIdx, block) in parsed.blocks.withIndex()) {
+                val text = when (block) {
+                    is ReaderBlock.Paragraph -> block.text.text
+                    is ReaderBlock.BlockQuote -> block.text.text
+                    is ReaderBlock.Heading -> block.text.text
+                    else -> continue
+                }
+                val start = text.indexOf(needle, ignoreCase = true)
+                if (start >= 0) {
+                    emit(SearchHit(idx, title, blockIdx, text, start, start + needle.length))
+                    if (++count >= limit) return@flow
+                }
+            }
+        }
+    }.flowOn(Dispatchers.IO)
 
     /** Loads past reading days after pending writes, leaving out the one that [live] covers. */
     private fun loadSpeed() = scope.launch {

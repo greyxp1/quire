@@ -6,6 +6,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -86,12 +93,23 @@ class MainActivity : ComponentActivity() {
             QuireTheme(settings) {
                 var openBook by rememberSaveable { mutableStateOf<Long?>(null) }
                 var currentFolder by rememberSaveable { mutableStateOf<String?>(null) }
-                val bookId = openBook
-                if (bookId == null) {
-                    LibraryScreen(app.books, folder = currentFolder, onFolderChange = { currentFolder = it }, onOpen = { openBook = it })
-                } else {
-                    BackHandler { openBook = null }
-                    ReaderScreen(bookId, app, settings, onClose = { openBook = null })
+                AnimatedContent(
+                    targetState = openBook,
+                    transitionSpec = {
+                        if (targetState != null) {
+                            (scaleIn(tween(220), initialScale = 0.94f) + fadeIn(tween(220))) togetherWith fadeOut(tween(150))
+                        } else {
+                            fadeIn(tween(200)) togetherWith (scaleOut(tween(180), targetScale = 0.94f) + fadeOut(tween(180)))
+                        }
+                    },
+                    label = "bookTransition",
+                ) { bookId ->
+                    if (bookId == null) {
+                        LibraryScreen(app.books, folder = currentFolder, onFolderChange = { currentFolder = it }, onOpen = { openBook = it })
+                    } else {
+                        BackHandler { openBook = null }
+                        ReaderScreen(bookId, app, settings, onClose = { openBook = null })
+                    }
                 }
             }
         }

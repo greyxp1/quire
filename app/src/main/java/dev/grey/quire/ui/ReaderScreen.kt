@@ -26,7 +26,6 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
@@ -75,7 +74,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFontFamilyResolver
 import androidx.compose.ui.platform.LocalView
@@ -243,7 +241,6 @@ fun ReaderScreen(bookId: Long, app: QuireApp, settings: ReaderSettings, onClose:
                     top = bars.calculateTopPadding() + 32.dp,
                     bottom = bars.calculateBottomPadding() + 45.dp,
                 ),
-                contentPadding = PaddingValues(horizontal = settings.margin.dp),
             ) {
                 controller.window.forEachIndexed { n, chapter ->
                     val skip = if (n == 0) controller.skip else 0
@@ -382,11 +379,12 @@ private fun Block(
     onLongPress: (String, Int) -> Unit,
 ) {
     val spacing = settings.paragraphSpacing.dp
+    val margin = Modifier.padding(horizontal = settings.margin.dp)
     when (block) {
-        is ReaderBlock.ChapterHeader -> Column(Modifier.fillMaxWidth().padding(top = if (block.chapterIndex > 0) 72.dp else 16.dp, bottom = 40.dp)) {
-            if (block.chapterIndex > 0) HorizontalDivider(Modifier.width(48.dp), color = style.color.faded)
+        is ReaderBlock.ChapterHeader -> Column(
+            margin.fillMaxWidth().padding(top = if (block.chapterIndex > 0) 72.dp else 16.dp, bottom = if (block.title != null) 40.dp else 0.dp),
+        ) {
             block.title?.let {
-                Spacer(Modifier.height(40.dp))
                 val size = style.fontSize * 1.45f
                 Text(it, style = style.copy(fontSize = size, lineHeight = size * 1.25f, textAlign = TextAlign.Start))
             }
@@ -401,30 +399,30 @@ private fun Block(
             ReaderText(
                 block.text,
                 style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale, fontWeight = FontWeight.Bold, textAlign = TextAlign.Start),
-                Modifier.padding(top = spacing * 2, bottom = spacing),
+                margin.padding(top = spacing * 2, bottom = spacing),
                 highlight, onTap, onLink, onLongPress,
             )
         }
-        is ReaderBlock.Paragraph -> ReaderText(block.text, style, Modifier.padding(bottom = spacing), highlight, onTap, onLink, onLongPress)
+        is ReaderBlock.Paragraph -> ReaderText(block.text, style, margin.padding(bottom = spacing), highlight, onTap, onLink, onLongPress)
         is ReaderBlock.BlockQuote -> {
             val bar = style.color.copy(alpha = 0.3f)
             ReaderText(
                 block.text,
                 style,
-                Modifier.padding(bottom = spacing)
+                margin.padding(bottom = spacing)
                     .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
                     .padding(start = 16.dp),
                 highlight, onTap, onLink, onLongPress,
             )
         }
-        ReaderBlock.Divider -> Box(Modifier.fillMaxWidth().padding(vertical = spacing * 2), contentAlignment = Alignment.Center) {
+        ReaderBlock.Divider -> Box(margin.fillMaxWidth().padding(vertical = spacing * 2), contentAlignment = Alignment.Center) {
             HorizontalDivider(Modifier.width(96.dp), color = style.color.faded)
         }
         is ReaderBlock.Image -> AsyncImage(
             model = EpubImage(zip, block.path),
             contentDescription = block.alt,
-            modifier = Modifier.fillMaxWidth().padding(vertical = spacing).heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.9f),
-            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxWidth().padding(vertical = spacing),
+            contentScale = ContentScale.FillWidth,
         )
     }
 }
